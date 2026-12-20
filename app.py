@@ -1011,11 +1011,27 @@ def _rota_konum_adaylari_bul(sorgu: str, api_dil: str) -> list:
     bolumler = [bolum.strip() for bolum in sorgu.split(",") if bolum.strip()]
     if not bolumler:
         return []
-    adaylar = _strict_konum_bul(bolumler[0], api_dil)
+    sehir_norm = _metin_normalize(bolumler[0])
+    niteleyici = _metin_normalize(" ".join(bolumler[1:]))
+    sakarya_merkezi = (
+        sehir_norm == "sakarya"
+        and (
+            not niteleyici
+            or "turkiye" in niteleyici
+            or "turkey" in niteleyici
+            or niteleyici == "sakarya"
+        )
+    )
+    arama_sehri = "Adapazarı" if sakarya_merkezi else bolumler[0]
+    adaylar = _strict_konum_bul(arama_sehri, api_dil)
+    if sakarya_merkezi:
+        adaylar = [
+            aday for aday in adaylar
+            if _metin_normalize(aday.get("admin1", "")) == "sakarya"
+        ]
     if len(bolumler) == 1:
         return adaylar
 
-    niteleyici = _metin_normalize(" ".join(bolumler[1:]))
     uygunlar = [
         aday for aday in adaylar
         if niteleyici in _metin_normalize(
