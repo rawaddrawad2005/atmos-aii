@@ -2397,7 +2397,12 @@ div[data-testid="stAlert"] {{
     border: 1px solid {p['line']} !important;
     border-radius: 14px !important;
 }}
-div[data-testid="stAlert"] p {{
+div[data-testid="stAlert"] [data-testid^="stAlertContent"] {{
+    background: {p['card']} !important;
+    color: {p['ink']} !important;
+    border-radius: 12px !important;
+}}
+div[data-testid="stAlert"] [data-testid="stMarkdownContainer"] p {{
     color: {p['ink']} !important;
     font-weight: 600 !important;
 }}
