@@ -450,6 +450,8 @@ OZELLIK_METINLERI = {
         "wind": "Rüzgar",
         "condition": "Durum",
         "no_alert": "Önümüzdeki saatler için belirgin yağmur veya kar uyarısı yok.",
+        "today_report": "Bugün için hava durumu raporu",
+        "today": "BUGÜN",
         "tomorrow_report": "Yarın için hava durumu raporu",
         "tomorrow": "YARIN",
         "temperature_range": "Günlük sıcaklık",
@@ -458,13 +460,13 @@ OZELLIK_METINLERI = {
         "report_delivery_hint": "Rapor uygulama açıkken görünür; uygulama kapalıyken bildirim gönderilmez.",
         "best_hours": "Dışarı çıkmak için en uygun saatler",
         "outdoor_advice": "Ben olsam {hours} arasında çıkardım. Yağış ihtimali yaklaşık %{rain}, rüzgâr en fazla {wind} km/h görünüyor. Yine de çıkmadan önce son tahmine göz at.",
-        "caution_advice": "Yarın için çok rahat bir aralık görünmüyor; en sakin seçenek {hours}. Yağış ihtimali yaklaşık %{rain}, rüzgâr en fazla {wind} km/h. Mümkünse planını esnek tut ve çıkmadan önce tahmini kontrol et.",
+        "caution_advice": "Bu gün için çok rahat bir aralık görünmüyor; en sakin seçenek {hours}. Yağış ihtimali yaklaşık %{rain}, rüzgâr en fazla {wind} km/h. Mümkünse planını esnek tut ve çıkmadan önce tahmini kontrol et.",
         "umbrella_tip": " Şemsiyeni yanına al derim.",
         "wind_tip": " Açık alanlarda rüzgâra dikkat et.",
         "cold_tip": " Üşümemek için kat kat giyin.",
         "heat_tip": " Su almayı ve gölgede mola vermeyi unutma.",
         "mild_tip": " Hava dışarı çıkmak için fena görünmüyor.",
-        "advice_unavailable": "Yarının saatlik tahmini şu an alınamadı; en iyi saat aralığını güvenilir biçimde seçemiyorum.",
+        "advice_unavailable": "Saatlik tahmin şu an alınamadı; en iyi saat aralığını güvenilir biçimde seçemiyorum.",
         "voice_call": "Sesli Ara",
         "voice_assistant_title": "Atmos Sesli Asistan",
         "voice_assistant_sub": "74 dil · Sesle sor veya özet dinle",
@@ -560,6 +562,8 @@ OZELLIK_METINLERI = {
         "wind": "Wind",
         "condition": "Condition",
         "no_alert": "No notable rain or snow alerts in the coming hours.",
+        "today_report": "Today's weather report",
+        "today": "TODAY",
         "tomorrow_report": "Tomorrow's weather report",
         "tomorrow": "TOMORROW",
         "temperature_range": "Temperature range",
@@ -568,13 +572,13 @@ OZELLIK_METINLERI = {
         "report_delivery_hint": "The report appears while the app is open; no notification is sent while it is closed.",
         "best_hours": "Best time to go outside",
         "outdoor_advice": "If it were me, I'd head out between {hours}. Rain chance is about {rain}%, with winds up to {wind} km/h. Still, check the latest forecast before you go.",
-        "caution_advice": "There isn't a particularly comfortable stretch tomorrow; {hours} looks like the calmest option. Rain chance is about {rain}%, with winds up to {wind} km/h. Keep plans flexible and check the forecast before heading out.",
+        "caution_advice": "There isn't a particularly comfortable stretch; {hours} looks like the calmest option. Rain chance is about {rain}%, with winds up to {wind} km/h. Keep plans flexible and check the forecast before heading out.",
         "umbrella_tip": " I'd bring an umbrella.",
         "wind_tip": " Take care in exposed areas; it may be windy.",
         "cold_tip": " Dress in layers to stay warm.",
         "heat_tip": " Bring water and take breaks in the shade.",
         "mild_tip": " The weather looks fairly comfortable for being outside.",
-        "advice_unavailable": "Tomorrow's hourly forecast is unavailable, so I can't reliably pick the best time.",
+        "advice_unavailable": "The hourly forecast is unavailable, so I can't reliably pick the best time.",
         "voice_call": "Voice Call",
         "voice_assistant_title": "Atmos Voice Assistant",
         "voice_assistant_sub": "74 languages · Speak or listen",
@@ -670,6 +674,8 @@ OZELLIK_METINLERI = {
         "wind": "الرياح",
         "condition": "الحالة",
         "no_alert": "لا توجد تنبيهات مهمة للمطر أو الثلج في الساعات القادمة.",
+        "today_report": "تقرير الطقس لليوم",
+        "today": "اليوم",
         "tomorrow_report": "تقرير الطقس ليوم غد",
         "tomorrow": "غداً",
         "temperature_range": "نطاق الحرارة",
@@ -678,13 +684,13 @@ OZELLIK_METINLERI = {
         "report_delivery_hint": "يظهر التقرير عند فتح التطبيق؛ لا يتم إرسال إشعار عند إغلاقه.",
         "best_hours": "أفضل وقت للخروج",
         "outdoor_advice": "لو كنت مكانك، سأخرج بين {hours}. احتمال المطر نحو %{rain} والرياح تصل إلى {wind} كم/س. تحقق من آخر تحديث قبل الخروج.",
-        "caution_advice": "لا توجد فترة مريحة جداً غداً؛ تبدو {hours} الأهدأ. احتمال المطر نحو %{rain} والرياح تصل إلى {wind} كم/س. اجعل خطتك مرنة وتحقق من التوقعات قبل الخروج.",
+        "caution_advice": "لا توجد فترة مريحة جداً؛ تبدو {hours} الأهدأ. احتمال المطر نحو %{rain} والرياح تصل إلى {wind} كم/س. اجعل خطتك مرنة وتحقق من التوقعات قبل الخروج.",
         "umbrella_tip": " خذ مظلة معك.",
         "wind_tip": " انتبه للرياح في الأماكن المكشوفة.",
         "cold_tip": " ارتدِ طبقات ملابس لتبقى دافئاً.",
         "heat_tip": " خذ الماء واسترح في الظل.",
         "mild_tip": " يبدو الطقس مناسباً إلى حد ما للخروج.",
-        "advice_unavailable": "توقعات الساعات القادمة لغد غير متاحة، لذلك لا أستطيع تحديد أفضل وقت بثقة.",
+        "advice_unavailable": "التوقعات الساعية غير متاحة، لذلك لا أستطيع تحديد أفضل وقت بثقة.",
         "voice_call": "اتصال صوتي",
         "voice_assistant_title": "مساعد Atmos الصوتي",
         "voice_assistant_sub": "74 لغة · تحدث أو استمع للملخص",
@@ -738,6 +744,8 @@ OZELLIK_METINLERI = {
         "wind": "Vento",
         "condition": "Condizione",
         "no_alert": "Nessuna allerta significativa per pioggia o neve nelle prossime ore.",
+        "today_report": "Previsioni meteo per oggi",
+        "today": "OGGI",
         "tomorrow_report": "Previsioni meteo per domani",
         "tomorrow": "DOMANI",
         "temperature_range": "Intervallo di temperatura",
@@ -746,13 +754,13 @@ OZELLIK_METINLERI = {
         "report_delivery_hint": "Il rapporto è visibile quando l'app è aperta; non vengono inviate notifiche quando è chiusa.",
         "best_hours": "Orario migliore per uscire",
         "outdoor_advice": "Io uscirei tra le {hours}. Probabilità di pioggia circa {rain}%, vento fino a {wind} km/h. Dai comunque un'occhiata alle ultime previsioni prima di partire.",
-        "caution_advice": "Domani non sembra esserci una fascia molto favorevole; {hours} pare la più tranquilla. Pioggia circa {rain}%, vento fino a {wind} km/h. Tieni il programma flessibile e controlla le previsioni prima di uscire.",
+        "caution_advice": "Non sembra esserci una fascia molto favorevole; {hours} pare la più tranquilla. Pioggia circa {rain}%, vento fino a {wind} km/h. Tieni il programma flessibile e controlla le previsioni prima di uscire.",
         "umbrella_tip": " Porterei un ombrello.",
         "wind_tip": " Fai attenzione al vento nelle zone esposte.",
         "cold_tip": " Vestiti a strati per stare al caldo.",
         "heat_tip": " Porta dell'acqua e fai pause all'ombra.",
         "mild_tip": " Il tempo sembra abbastanza adatto per stare all'aperto.",
-        "advice_unavailable": "Le previsioni orarie di domani non sono disponibili, quindi non posso indicare con affidabilità l'orario migliore.",
+        "advice_unavailable": "Le previsioni orarie non sono disponibili, quindi non posso indicare con affidabilità l'orario migliore.",
         "voice_call": "Chiama",
         "voice_assistant_title": "Assistente Vocale Atmos",
         "voice_assistant_sub": "74 lingue · Parla o ascolta",
@@ -1305,9 +1313,9 @@ def _saatlik_uyarilar(saatlik_liste: list, aktif_tema: str = "") -> dict:
         ],
     }
 
-def _en_iyi_disari_penceresi(yarin_saatlik: list) -> dict:
+def _en_iyi_disari_penceresi(saatlik_veri: list) -> dict:
     gunduz = []
-    for item in yarin_saatlik:
+    for item in saatlik_veri:
         try:
             saat = datetime.strptime(item["saat"], "%H:%M").hour
         except (KeyError, TypeError, ValueError):
@@ -1596,9 +1604,11 @@ def _paralel_veri_cek_koordinat(enlem: float, boylam: float, tam_ad: str, rakim:
     baslangic = next((idx for idx, t in enumerate(saatlik["time"]) if t >= sehir_yerel_saat), 0)
 
     saatlik_liste = []
+    bugun_saatlik = []
     saatlik_metin = []
     for i in range(baslangic, min(baslangic + 18, len(saatlik["time"]))):
-        saat = saatlik["time"][i].split("T")[1]
+        zaman = saatlik["time"][i]
+        saat = zaman.split("T")[1]
         sic = round(saatlik["temperature_2m"][i])
         his = round(saatlik["apparent_temperature"][i])
         ruz = round(saatlik["wind_speed_10m"][i])
@@ -1611,7 +1621,7 @@ def _paralel_veri_cek_koordinat(enlem: float, boylam: float, tam_ad: str, rakim:
             _wmo_to_tema(kod, bul_s, yag_mm, sic, kar_cm),
             bool(saatlik.get("is_day", [1] * len(saatlik["time"]))[i])
         )
-        saatlik_liste.append({
+        saatlik_veri = {
             "saat": saat,
             "sicaklik": sic,
             "hissedilen": his,
@@ -1621,7 +1631,10 @@ def _paralel_veri_cek_koordinat(enlem: float, boylam: float, tam_ad: str, rakim:
             "kar_yagisi": kar_cm,
             "weather_code": kod,
             "tema": saatlik_tema
-        })
+        }
+        saatlik_liste.append(saatlik_veri)
+        if zaman[:10] == cur["time"][:10]:
+            bugun_saatlik.append(saatlik_veri)
         saatlik_metin.append(f"{saat}: {sic}°C (Feels {his}°C), Precip {yag}%, Wind {ruz} km/h")
 
     yarin_tarihi = (
@@ -1758,6 +1771,7 @@ def _paralel_veri_cek_koordinat(enlem: float, boylam: float, tam_ad: str, rakim:
         "tema": tema,
         "is_day": bool(cur.get("is_day", 1)),
         "saatlik": saatlik_liste,
+        "bugun_saatlik": bugun_saatlik,
         "yarin_saatlik": yarin_saatlik,
         "gunluk": gunluk_liste,
         "metin_rapor": metin_rapor,
@@ -4113,9 +4127,18 @@ if v:
     if not any((uyarilar["rain"], uyarilar["rain_now"], uyarilar["snow"], uyarilar["snow_now"])):
         st.caption(ui["no_alert"])
 
+    rapor_gunleri = []
+    if v.get("gunluk"):
+        rapor_gunleri.append(
+            (v["gunluk"][0], v.get("bugun_saatlik", []), ui["today_report"], ui["today"])
+        )
     if len(v["gunluk"]) > 1:
-        yarin = v["gunluk"][1]
-        best_window = _en_iyi_disari_penceresi(v.get("yarin_saatlik", []))
+        rapor_gunleri.append(
+            (v["gunluk"][1], v.get("yarin_saatlik", []), ui["tomorrow_report"], ui["tomorrow"])
+        )
+
+    for rapor_gunu, rapor_saatlik, rapor_baslik, rapor_gun_etiketi in rapor_gunleri:
+        best_window = _en_iyi_disari_penceresi(rapor_saatlik)
         if best_window:
             saat_araligi = f"{best_window['baslangic']}–{best_window['bitis']}"
             advice_template = ui["outdoor_advice"] if best_window["uygun"] else ui["caution_advice"]
@@ -4148,29 +4171,29 @@ if v:
             <div class="ed-tomorrow-report">
                 <div class="ed-report-head">
                     <div>
-                        <div class="ed-report-eyebrow">{escape(ui['tomorrow_report'])}</div>
+                        <div class="ed-report-eyebrow">{escape(rapor_baslik)}</div>
                         <div class="ed-report-location">{escape(v['tam_ad'])}</div>
                     </div>
                     <div class="ed-report-date">
-                        <span>{escape(str(yarin['tarih']))}</span>
-                        <small>{escape(ui['tomorrow'])}</small>
+                        <span>{escape(str(rapor_gunu['tarih']))}</span>
+                        <small>{escape(rapor_gun_etiketi)}</small>
                     </div>
                 </div>
                 <div class="ed-report-main">
                     <div class="ed-report-condition">
-                        {_tema_ikon_svg(yarin['tema'], 42)}
-                        <span>{escape(str(yarin['durum']))}</span>
+                        {_tema_ikon_svg(rapor_gunu['tema'], 42)}
+                        <span>{escape(str(rapor_gunu['durum']))}</span>
                     </div>
                     <div class="ed-report-temperature">
                         <span class="ed-report-label">{escape(ui['temperature_range'])}</span>
                         <div class="ed-report-temps">
                             <div class="ed-report-temp-card">
                                 <span class="ed-report-temp-label">&#8595; {escape(ui['minimum'])}</span>
-                                <strong class="ed-report-temp-value low">{escape(str(_sicaklik_birim(yarin['min'], birim_sistemi)))}{sicaklik_birim}</strong>
+                                <strong class="ed-report-temp-value low">{escape(str(_sicaklik_birim(rapor_gunu['min'], birim_sistemi)))}{sicaklik_birim}</strong>
                             </div>
                             <div class="ed-report-temp-card">
                                 <span class="ed-report-temp-label">&#8593; {escape(ui['maximum'])}</span>
-                                <strong class="ed-report-temp-value high">{escape(str(_sicaklik_birim(yarin['max'], birim_sistemi)))}{sicaklik_birim}</strong>
+                                <strong class="ed-report-temp-value high">{escape(str(_sicaklik_birim(rapor_gunu['max'], birim_sistemi)))}{sicaklik_birim}</strong>
                             </div>
                         </div>
                     </div>
@@ -4178,11 +4201,11 @@ if v:
                 <div class="ed-report-metrics">
                     <div class="ed-report-metric">
                         <span>{escape(ui['precipitation_chance'])}</span>
-                        <strong>%{escape(str(yarin['yagis']))}</strong>
+                        <strong>%{escape(str(rapor_gunu['yagis']))}</strong>
                     </div>
                     <div class="ed-report-metric">
                         <span>{escape(dp['kolon_ruzgar'])}</span>
-                        <strong>{escape(str(_ruzgar_birim(yarin['ruzgar'], birim_sistemi)))} {ruzgar_birim}</strong>
+                        <strong>{escape(str(_ruzgar_birim(rapor_gunu['ruzgar'], birim_sistemi)))} {ruzgar_birim}</strong>
                     </div>
                 </div>
                 <div class="ed-report-recommendation{advice_class}">
