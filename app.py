@@ -16,6 +16,7 @@ from plotly.subplots import make_subplots
 import streamlit as st
 import streamlit.components.v1 as components
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 from html import escape
@@ -396,6 +397,9 @@ OZELLIK_METINLERI = {
         "route_search": "Rotayı ve hava durumunu bul",
         "route_location_error": "Başlangıç veya varış şehri bulunamadı. Şehir adını yazın; gerekirse bölgeyi veya ülkeyi virgülden sonra ekleyin.",
         "route_error": "Rota ya da yol üzerindeki tahmin alınamadı. Biraz sonra tekrar deneyin.",
+        "route_road_error": "Araç rotası servisine erişilemedi. Biraz sonra tekrar deneyin.",
+        "route_forecast_error": "Rota bulundu ancak hava tahmini servislerine ulaşılamadı. Lütfen tekrar deneyin.",
+        "route_fallback_notice": "Open-Meteo yanıt vermedi; MET Norway yedek tahmini kullanılıyor. Saatler çıkış şehrinin yerel saatine göredir.",
         "route_distance": "Rota mesafesi",
         "route_duration": "Tahmini sürüş",
         "route_departure": "Çıkış",
@@ -503,6 +507,9 @@ OZELLIK_METINLERI = {
         "route_search": "Get route and weather",
         "route_location_error": "Could not find the start or destination. Enter a city; add its region or country after a comma to disambiguate.",
         "route_error": "Could not load the route or along-route forecast. Please try again.",
+        "route_road_error": "Could not reach the driving-route service. Please try again shortly.",
+        "route_forecast_error": "The route was found, but weather forecast services could not be reached. Please try again.",
+        "route_fallback_notice": "Open-Meteo did not respond; using the MET Norway fallback. Times are shown in the origin city's local time.",
         "route_distance": "Route distance",
         "route_duration": "Estimated drive",
         "route_departure": "Departure",
@@ -610,6 +617,9 @@ OZELLIK_METINLERI = {
         "route_search": "اعرض الطريق والطقس",
         "route_location_error": "لم نعثر على مدينة الانطلاق أو الوصول. اكتب اسم المدينة، وأضف المنطقة أو البلد بعد فاصلة لتحديدها.",
         "route_error": "تعذر تحميل الطريق أو توقعات الطقس عليه. حاول مرة أخرى لاحقاً.",
+        "route_road_error": "تعذر الوصول إلى خدمة الطرق. حاول مرة أخرى بعد قليل.",
+        "route_forecast_error": "تم العثور على الطريق، لكن تعذر الوصول إلى خدمات توقعات الطقس. حاول مرة أخرى.",
+        "route_fallback_notice": "لم يستجب Open-Meteo؛ يتم استخدام توقع MET Norway البديل. الأوقات حسب التوقيت المحلي لمدينة الانطلاق.",
         "route_distance": "مسافة الطريق",
         "route_duration": "مدة القيادة التقريبية",
         "route_departure": "الانطلاق",
@@ -1061,60 +1071,157 @@ def _rota_hava_verilerini_al(
     rota_suresi_saniye: int,
     cikis_yerel_iso: str,
     hemen_cik: bool,
+    baslangic_zaman_dilimi: str = "UTC",
 ) -> list:
-    enlemler = ",".join(f"{nokta[2]:.5f}" for nokta in rota_noktalari)
-    boylamlar = ",".join(f"{nokta[1]:.5f}" for nokta in rota_noktalari)
-    url = (
-        "https://api.open-meteo.com/v1/forecast"
-        f"?latitude={enlemler}&longitude={boylamlar}"
-        "&hourly=temperature_2m,precipitation_probability,wind_speed_10m,weather_code"
-        "&forecast_days=7&timezone=auto"
-    )
-    response = requests.get(url, timeout=12)
-    response.raise_for_status()
-    payload = response.json()
-    forecasts = payload if isinstance(payload, list) else [payload]
-    if len(forecasts) != len(rota_noktalari):
-        raise ValueError("The forecast provider returned an unexpected number of route locations.")
-
-    if hemen_cik:
-        cikis_utc = datetime.now(timezone.utc)
-    else:
-        cikis_yerel = datetime.fromisoformat(cikis_yerel_iso)
-        baslangic_offset = int(forecasts[0].get("utc_offset_seconds", 0))
-        cikis_yerel = cikis_yerel.replace(
-            tzinfo=timezone(timedelta(seconds=baslangic_offset))
+    open_meteo_error = None
+    try:
+        enlemler = ",".join(f"{nokta[2]:.5f}" for nokta in rota_noktalari)
+        boylamlar = ",".join(f"{nokta[1]:.5f}" for nokta in rota_noktalari)
+        url = (
+            "https://api.open-meteo.com/v1/forecast"
+            f"?latitude={enlemler}&longitude={boylamlar}"
+            "&hourly=temperature_2m,precipitation_probability,wind_speed_10m,weather_code"
+            "&forecast_days=7&timezone=auto"
         )
-        cikis_utc = cikis_yerel.astimezone(timezone.utc)
+        response = requests.get(url, timeout=12)
+        response.raise_for_status()
+        payload = response.json()
+        forecasts = payload if isinstance(payload, list) else [payload]
+        if len(forecasts) != len(rota_noktalari):
+            raise ValueError("Open-Meteo returned an unexpected number of route locations.")
 
-    sonuc = []
-    for nokta, forecast in zip(rota_noktalari, forecasts):
-        hourly = forecast.get("hourly") or {}
-        zamanlar = hourly.get("time") or []
-        if not zamanlar:
-            raise ValueError("Hourly weather data is unavailable for one route location.")
+        if hemen_cik:
+            cikis_utc = datetime.now(timezone.utc)
+        else:
+            cikis_yerel = datetime.fromisoformat(cikis_yerel_iso)
+            baslangic_offset = int(forecasts[0].get("utc_offset_seconds", 0))
+            cikis_yerel = cikis_yerel.replace(
+                tzinfo=timezone(timedelta(seconds=baslangic_offset))
+            )
+            cikis_utc = cikis_yerel.astimezone(timezone.utc)
 
-        eta_utc = cikis_utc + timedelta(seconds=rota_suresi_saniye * nokta[0])
-        yerel_offset = int(forecast.get("utc_offset_seconds", 0))
-        eta_yerel = (eta_utc + timedelta(seconds=yerel_offset)).replace(tzinfo=None)
-        en_yakin = min(
-            range(len(zamanlar)),
-            key=lambda index: abs(datetime.fromisoformat(zamanlar[index]) - eta_yerel),
+        sonuc = []
+        for nokta, forecast in zip(rota_noktalari, forecasts):
+            hourly = forecast.get("hourly") or {}
+            zamanlar = hourly.get("time") or []
+            if not zamanlar:
+                raise ValueError("Hourly weather data is unavailable for one route location.")
+
+            eta_utc = cikis_utc + timedelta(seconds=rota_suresi_saniye * nokta[0])
+            yerel_offset = int(forecast.get("utc_offset_seconds", 0))
+            eta_yerel = (eta_utc + timedelta(seconds=yerel_offset)).replace(tzinfo=None)
+            en_yakin = min(
+                range(len(zamanlar)),
+                key=lambda index: abs(datetime.fromisoformat(zamanlar[index]) - eta_yerel),
+            )
+            if abs(datetime.fromisoformat(zamanlar[en_yakin]) - eta_yerel) > timedelta(hours=1):
+                raise ValueError("The selected departure time is outside the available forecast window.")
+
+            sonuc.append({
+                "fraction": nokta[0],
+                "latitude": nokta[2],
+                "longitude": nokta[1],
+                "eta": eta_yerel.strftime("%H:%M"),
+                "temperature_c": hourly["temperature_2m"][en_yakin],
+                "precipitation_probability": hourly["precipitation_probability"][en_yakin],
+                "wind_speed_kmh": hourly["wind_speed_10m"][en_yakin],
+                "weather_code": hourly["weather_code"][en_yakin],
+                "source": "Open-Meteo",
+            })
+        return sonuc
+    except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
+        open_meteo_error = exc
+        logger.warning("Open-Meteo route forecast failed; trying MET Norway: %s", open_meteo_error)
+
+    try:
+        origin_timezone = ZoneInfo(baslangic_zaman_dilimi)
+        if hemen_cik:
+            cikis_utc = datetime.now(timezone.utc)
+        else:
+            cikis_yerel = datetime.fromisoformat(cikis_yerel_iso).replace(tzinfo=origin_timezone)
+            cikis_utc = cikis_yerel.astimezone(timezone.utc)
+
+        def _rota_noktasi_metno_al(nokta: tuple) -> list:
+            url = (
+                "https://api.met.no/weatherapi/locationforecast/2.0/compact"
+                f"?lat={nokta[2]:.5f}&lon={nokta[1]:.5f}"
+            )
+            response = requests.get(
+                url,
+                headers={"User-Agent": "AtmosAI/1.0 github.com/rawaddrawad2005/atmos-aii"},
+                timeout=10,
+            )
+            response.raise_for_status()
+            return response.json().get("properties", {}).get("timeseries", [])
+
+        with ThreadPoolExecutor(max_workers=min(4, len(rota_noktalari))) as executor:
+            zaman_serileri = list(executor.map(_rota_noktasi_metno_al, rota_noktalari))
+
+        sonuc = []
+        for nokta, zaman_serisi in zip(rota_noktalari, zaman_serileri):
+            if not zaman_serisi:
+                raise ValueError("MET Norway returned no hourly route forecast.")
+            eta_utc = cikis_utc + timedelta(seconds=rota_suresi_saniye * nokta[0])
+            satirlar = [
+                (datetime.fromisoformat(satir["time"].replace("Z", "+00:00")), satir)
+                for satir in zaman_serisi
+            ]
+            eta_en_yakin, satir = min(
+                satirlar,
+                key=lambda item: abs(item[0] - eta_utc),
+            )
+            if abs(eta_en_yakin - eta_utc) > timedelta(hours=1):
+                raise ValueError("The selected departure time is outside MET Norway's forecast window.")
+
+            details = satir.get("data", {}).get("instant", {}).get("details", {})
+            sonraki = satir.get("data", {}).get("next_1_hours")
+            if not sonraki:
+                sonraki = satir.get("data", {}).get("next_6_hours", {})
+            sembol = (
+                sonraki.get("summary", {}).get("symbol_code", "").lower()
+                if sonraki else ""
+            )
+            if "thunder" in sembol:
+                weather_code = 95
+            elif "snow" in sembol or "sleet" in sembol:
+                weather_code = 71
+            elif "rain" in sembol or "drizzle" in sembol:
+                weather_code = 61
+            elif "fog" in sembol:
+                weather_code = 45
+            elif "cloudy" in sembol or "partly" in sembol:
+                weather_code = 2 if "partly" in sembol else 3
+            elif "fair" in sembol:
+                weather_code = 1
+            else:
+                weather_code = 0
+
+            precipitation = (
+                sonraki.get("details", {}).get("probability_of_precipitation")
+                if sonraki else None
+            )
+            sonuc.append({
+                "fraction": nokta[0],
+                "latitude": nokta[2],
+                "longitude": nokta[1],
+                "eta": eta_utc.astimezone(origin_timezone).strftime("%H:%M"),
+                "temperature_c": details.get("air_temperature"),
+                "precipitation_probability": precipitation,
+                "wind_speed_kmh": (
+                    round(float(details["wind_speed"]) * 3.6, 1)
+                    if details.get("wind_speed") is not None else None
+                ),
+                "weather_code": weather_code,
+                "source": "MET Norway",
+            })
+        return sonuc
+    except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as met_norway_error:
+        logger.error(
+            "Both route forecast providers failed. Open-Meteo: %s; MET Norway: %s",
+            open_meteo_error,
+            met_norway_error,
         )
-        if abs(datetime.fromisoformat(zamanlar[en_yakin]) - eta_yerel) > timedelta(hours=1):
-            raise ValueError("The selected departure time is outside the available forecast window.")
-
-        sonuc.append({
-            "fraction": nokta[0],
-            "latitude": nokta[2],
-            "longitude": nokta[1],
-            "eta": eta_yerel.strftime("%H:%M"),
-            "temperature_c": hourly["temperature_2m"][en_yakin],
-            "precipitation_probability": hourly["precipitation_probability"][en_yakin],
-            "wind_speed_kmh": hourly["wind_speed_10m"][en_yakin],
-            "weather_code": hourly["weather_code"][en_yakin],
-        })
-    return sonuc
+        raise ValueError("Both Open-Meteo and MET Norway route forecasts failed.") from met_norway_error
 
 
 def _derece_to_yon(derece: float) -> str:
@@ -3574,6 +3681,7 @@ if rota_gonderildi:
         st.session_state.rota_sonucu = None
         st.warning(ui["route_location_error"])
     else:
+        rota_asamasi = "road"
         try:
             with st.spinner(dp["yukleniyor"].format(sehir=ui["route_weather"])):
                 baslangic_adaylari = _rota_konum_adaylari_bul(
@@ -3598,11 +3706,13 @@ if rota_gonderildi:
                     cikis_yerel_iso = datetime.combine(
                         rota_cikis_tarihi, rota_cikis_saati
                     ).isoformat(timespec="minutes")
+                    rota_asamasi = "forecast"
                     rota_tahminleri = _rota_hava_verilerini_al(
                         rota_noktalari,
                         rota["duration_seconds"],
                         cikis_yerel_iso,
                         rota_hemen_cik,
+                        baslangic_konumu.get("timezone", "UTC"),
                     )
                     st.session_state.rota_sonucu = {
                         "start": baslangic_konumu["etiket"],
@@ -3610,13 +3720,17 @@ if rota_gonderildi:
                         "distance_km": rota["distance_km"],
                         "duration_seconds": rota["duration_seconds"],
                         "forecasts": rota_tahminleri,
+                        "forecast_source": rota_tahminleri[0].get("source", "Open-Meteo"),
                         "departure": cikis_yerel_iso,
                         "depart_now": rota_hemen_cik,
                     }
         except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
-            logger.warning("Route forecast request failed: %s", exc)
+            logger.warning("Route %s request failed: %s", rota_asamasi, exc)
             st.session_state.rota_sonucu = None
-            st.error(ui["route_error"])
+            st.error(
+                ui["route_road_error"] if rota_asamasi == "road"
+                else ui["route_forecast_error"]
+            )
 
 # --- SESLİ ARAMA OLAY İŞLEME (Canlı Web Speech + Yedek Ses Kaydı) ---
 ses_olayi = st.session_state.get("atmos_voice_call_widget")
@@ -3824,6 +3938,8 @@ if st.session_state.ses_yedek_ac:
 if st.session_state.rota_sonucu:
     rota_sonucu = st.session_state.rota_sonucu
     st.markdown(f"### {ui['route_weather']}: {rota_sonucu['start']} → {rota_sonucu['destination']}")
+    if rota_sonucu["forecast_source"] == "MET Norway":
+        st.info(ui["route_fallback_notice"])
     mesafe = rota_sonucu["distance_km"]
     mesafe_birim = "mi" if birim_sistemi == "imperial" else "km"
     if birim_sistemi == "imperial":
