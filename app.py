@@ -1033,10 +1033,11 @@ def _met_norway_yedek_veri(enlem, boylam):
 
         gun = t[:10]
         if gun not in gun_map:
-            gun_map[gun] = {"temps": [], "codes": [], "pops": []}
+            gun_map[gun] = {"temps": [], "codes": [], "pops": [], "winds": []}
         gun_map[gun]["temps"].append(temp)
         gun_map[gun]["codes"].append(code)
         gun_map[gun]["pops"].append(pop)
+        gun_map[gun]["winds"].append(wind)
 
     gun_keys = list(gun_map.keys())[:7]
     return {
@@ -1066,6 +1067,7 @@ def _met_norway_yedek_veri(enlem, boylam):
             "temperature_2m_max": [max(gun_map[g]["temps"]) for g in gun_keys],
             "temperature_2m_min": [min(gun_map[g]["temps"]) for g in gun_keys],
             "precipitation_probability_max": [max(gun_map[g]["pops"]) for g in gun_keys],
+            "wind_speed_10m_max": [max(gun_map[g]["winds"]) for g in gun_keys],
         },
     }
 @st.cache_data(ttl=60, show_spinner=False)
