@@ -987,7 +987,87 @@ def _global_ecmwf_carpraz_kontrol(enlem: float, boylam: float) -> dict:
             "kaynak": "ECMWF IFS",
             "durum": f"Baglanti hatasi: {exc}"
         }
+@st.cache_data(ttl=1800, show_spinner=False)
+def _met_norway_yedek_veri(enlem, boylam):
+    url = f"https://api.met.no/weatherapi/locationforecast/2.0/compact?lat={enlem:.4f}&lon={boylam:.4f}"
+    headers = {"User-Agent": "AtmosAI/1.0 github.com/rawaddrawad2005/atmos-aii"}
+    r = requests.get(url, headers=headers, timeout=10)
+    r.raise_for_status()
+    ts = r.json()["properties"]["timeseries"]
 
+    def _wmo(sym):
+        s = (sym or "").lower()
+        if "thunder" in s: return 95
+        if "snow" in s or "sleet" in s: return 71
+        if "rain" in s or "drizzle" in s: return 61
+        if "fog" in s: return 45
+        if "cloudy" in s or "partly" in s: return 3 if "partly" not in s else 2
+        if "fair" in s: return 1
+        return 0
+
+    ilk = ts[0]["data"]
+    det = ilk["instant"]["details"]
+    sym0 = ilk.get("next_1_hours", ilk.get("next_6_hours", {})).get("summary", {}).get("symbol_code", "clearsky")
+    wmo0 = _wmo(sym0)
+
+    times, temps, app_temps, winds, pops, codes, hums = [], [], [], [], [], [], []
+    gun_map = {}
+    for row in ts[:48]:
+        t = row["time"][:16]
+        d = row["data"]["instant"]["details"]
+        n1 = row["data"].get("next_1_hours", row["data"].get("next_6_hours", {}))
+        sym = n1.get("summary", {}).get("symbol_code", "clearsky")
+        temp = d.get("air_temperature", 0)
+        wind = round(d.get("wind_speed", 0) * 3.6, 1)
+        hum = d.get("relative_humidity", 50)
+        pop = round(n1.get("details", {}).get("probability_of_precipitation", 0))
+        code = _wmo(sym)
+
+        times.append(t)
+        temps.append(temp)
+        app_temps.append(temp)
+        winds.append(wind)
+        pops.append(pop)
+        codes.append(code)
+        hums.append(hum)
+
+        gun = t[:10]
+        if gun not in gun_map:
+            gun_map[gun] = {"temps": [], "codes": [], "pops": []}
+        gun_map[gun]["temps"].append(temp)
+        gun_map[gun]["codes"].append(code)
+        gun_map[gun]["pops"].append(pop)
+
+    gun_keys = list(gun_map.keys())[:7]
+    return {
+        "current": {
+            "time": ts[0]["time"][:16],
+            "temperature_2m": det.get("air_temperature", 0),
+            "apparent_temperature": det.get("air_temperature", 0),
+            "relative_humidity_2m": det.get("relative_humidity", 50),
+            "wind_speed_10m": round(det.get("wind_speed", 0) * 3.6, 1),
+            "wind_direction_10m": det.get("wind_from_direction", 0),
+            "weather_code": wmo0,
+            "is_day": 0 if "night" in sym0 else 1,
+            "pressure_msl": det.get("air_pressure_at_sea_level", 1013),
+        },
+        "hourly": {
+            "time": times,
+            "temperature_2m": temps,
+            "apparent_temperature": app_temps,
+            "wind_speed_10m": winds,
+            "precipitation_probability": pops,
+            "weather_code": codes,
+            "relative_humidity_2m": hums,
+        },
+        "daily": {
+            "time": gun_keys,
+            "weather_code": [max(gun_map[g]["codes"]) for g in gun_keys],
+            "temperature_2m_max": [max(gun_map[g]["temps"]) for g in gun_keys],
+            "temperature_2m_min": [min(gun_map[g]["temps"]) for g in gun_keys],
+            "precipitation_probability_max": [max(gun_map[g]["pops"]) for g in gun_keys],
+        },
+    }
 @st.cache_data(ttl=60, show_spinner=False)
 def _paralel_veri_cek_koordinat(enlem: float, boylam: float, tam_ad: str, rakim: float, dil_adi: str, country_code: str = ""):
     dp = _dil_paketi_getir(dil_adi)
@@ -1014,10 +1094,12 @@ def _paralel_veri_cek_koordinat(enlem: float, boylam: float, tam_ad: str, rakim:
         ecmwf_veri = f_ecmwf.result()
         met_veri = f_met.result() if f_met is not None else None
 
-        if not isinstance(veri, dict) or "current" not in veri:
-         hata_mesaji = veri.get("reason", "Hava durumu verisi alınamadı (API limiti veya bağlantı hatası).") if isinstance(veri, dict) else "Sunucudan geçersiz yanıt geldi."
-         st.error(f"Open-Meteo Hatası: {hata_mesaji}")
-         st.stop()
+    if not isinstance(veri, dict) or "current" not in veri:
+        try:
+            veri = _met_norway_yedek_veri(enlem, boylam)
+        except Exception as e:
+            st.error(f"Hava durumu verisi alınamadı: {e}")
+            st.stop()
 
     cur = veri["current"]
     saatlik = veri["hourly"]
