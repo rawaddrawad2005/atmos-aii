@@ -1,5 +1,5 @@
-# ATMOS • AI 🌤️
-**Canlı Uygulama:** [ATMOS • AI'yi Aç](https://atmos-aii.onrender.com)
+# Atmos 🌤️
+**Canlı Uygulama:** [Atmos'u Aç](https://atmos-aii.onrender.com)
 Streamlit ve Google Gemini API ile geliştirilmiş, yapay zeka destekli etkileşimli hava durumu uygulaması.
 
 ## Özellikler

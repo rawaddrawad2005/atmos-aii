@@ -27,7 +27,7 @@ from google.genai.errors import ServerError, APIError
 
 # --- SAYFA AYARLARI ---
 st.set_page_config(
-    page_title="ATMOS • AI | Sinoptik Hava Ajanı",
+    page_title="Atmos",
     page_icon="🌤️",
     layout="wide",
     initial_sidebar_state="collapsed"
@@ -98,7 +98,7 @@ TEMEL_DIL_PAKETLERI = {
         "kolon_hava": "Hava",
         "kolon_sic": "Sıc.",
         "kolon_his": "His.",
-        "brifing_baslik": "ATMOS-AI Sinoptik Brifing",
+        "brifing_baslik": "Atmos Sinoptik Brifing",
         "harita_baslik": "İstasyon Uydu Konumu",
         "sekme_18s": "📈 18 Saatlik Analiz",
         "sekme_7g": "📊 7 Günlük Analiz",
@@ -142,7 +142,7 @@ TEMEL_DIL_PAKETLERI = {
         "kolon_hava": "Wx",
         "kolon_sic": "Temp.",
         "kolon_his": "Feels",
-        "brifing_baslik": "ATMOS-AI Synoptic Briefing",
+        "brifing_baslik": "Atmos Synoptic Briefing",
         "harita_baslik": "Station Satellite Location",
         "sekme_18s": "📈 18-Hour Analysis",
         "sekme_7g": "📊 7-Day Analysis",
@@ -186,7 +186,7 @@ TEMEL_DIL_PAKETLERI = {
         "kolon_hava": "الجو",
         "kolon_sic": "الحرارة",
         "kolon_his": "المحسوسة",
-        "brifing_baslik": "التقرير السينوبتيكي ATMOS-AI",
+        "brifing_baslik": "تقرير Atmos السينوبتيكي",
         "harita_baslik": "موقع المحطة الفضائي",
         "sekme_18s": "📈 تحليل 18 ساعة",
         "sekme_7g": "📊 تحليل 7 أيام",
@@ -230,7 +230,7 @@ TEMEL_DIL_PAKETLERI = {
         "kolon_hava": "Meteo",
         "kolon_sic": "Temp.",
         "kolon_his": "Perc.",
-        "brifing_baslik": "Briefing Sinottico ATMOS-AI",
+        "brifing_baslik": "Briefing Sinottico Atmos",
         "harita_baslik": "Posizione Satellitare Stazione",
         "sekme_18s": "📈 Analisi 18 Ore",
         "sekme_7g": "📊 Analisi 7 Giorni",
@@ -466,7 +466,7 @@ OZELLIK_METINLERI = {
         "mild_tip": " Hava dışarı çıkmak için fena görünmüyor.",
         "advice_unavailable": "Yarının saatlik tahmini şu an alınamadı; en iyi saat aralığını güvenilir biçimde seçemiyorum.",
         "voice_call": "Sesli Ara",
-        "voice_assistant_title": "ATMOS Sesli Asistan",
+        "voice_assistant_title": "Atmos Sesli Asistan",
         "voice_assistant_sub": "74 dil · Sesle sor veya özet dinle",
         "voice_listen": "Dinle",
         "voice_stop": "Durdur",
@@ -576,7 +576,7 @@ OZELLIK_METINLERI = {
         "mild_tip": " The weather looks fairly comfortable for being outside.",
         "advice_unavailable": "Tomorrow's hourly forecast is unavailable, so I can't reliably pick the best time.",
         "voice_call": "Voice Call",
-        "voice_assistant_title": "ATMOS Voice Assistant",
+        "voice_assistant_title": "Atmos Voice Assistant",
         "voice_assistant_sub": "74 languages · Speak or listen",
         "voice_listen": "Listen",
         "voice_stop": "Stop",
@@ -686,7 +686,7 @@ OZELLIK_METINLERI = {
         "mild_tip": " يبدو الطقس مناسباً إلى حد ما للخروج.",
         "advice_unavailable": "توقعات الساعات القادمة لغد غير متاحة، لذلك لا أستطيع تحديد أفضل وقت بثقة.",
         "voice_call": "اتصال صوتي",
-        "voice_assistant_title": "مساعد أتموس الصوتي",
+        "voice_assistant_title": "مساعد Atmos الصوتي",
         "voice_assistant_sub": "74 لغة · تحدث أو استمع للملخص",
         "voice_listen": "استماع",
         "voice_stop": "إيقاف",
@@ -754,7 +754,7 @@ OZELLIK_METINLERI = {
         "mild_tip": " Il tempo sembra abbastanza adatto per stare all'aperto.",
         "advice_unavailable": "Le previsioni orarie di domani non sono disponibili, quindi non posso indicare con affidabilità l'orario migliore.",
         "voice_call": "Chiama",
-        "voice_assistant_title": "Assistente Vocale ATMOS",
+        "voice_assistant_title": "Assistente Vocale Atmos",
         "voice_assistant_sub": "74 lingue · Parla o ascolta",
         "voice_listen": "Ascolta",
         "voice_stop": "Ferma",
@@ -826,7 +826,7 @@ def _harita_konum_adini_bul(enlem: float, boylam: float, dil: str) -> dict:
                     "addressdetails": 1,
                 },
                 headers={
-                    "User-Agent": "ATMOS-AI-weather-app/1.0",
+                    "User-Agent": "Atmos-weather-app/1.0",
                     "Accept-Language": dil,
                 },
                 timeout=8,
@@ -987,7 +987,7 @@ def _yol_rotasi_al(baslangic_enlem: float, baslangic_boylam: float, varis_enlem:
     url = f"https://router.project-osrm.org/route/v1/driving/{koordinatlar}?overview=full&geometries=geojson&steps=false"
     response = requests.get(
         url,
-        headers={"User-Agent": "ATMOS-AI/1.0"},
+        headers={"User-Agent": "Atmos/1.0"},
         timeout=12,
     )
     response.raise_for_status()
@@ -1164,7 +1164,7 @@ def _rota_hava_verilerini_al(
             )
             response = requests.get(
                 url,
-                headers={"User-Agent": "AtmosAI/1.0 github.com/rawaddrawad2005/atmos-aii"},
+                headers={"User-Agent": "Atmos/1.0 github.com/rawaddrawad2005/atmos-aii"},
                 timeout=10,
             )
             response.raise_for_status()
@@ -1375,7 +1375,7 @@ def _met_norway_verisi(enlem: float, boylam: float) -> dict:
     try:
         yanit = requests.get(
             url,
-            headers={"User-Agent": "ATMOS-AI/1.0"},
+            headers={"User-Agent": "Atmos/1.0"},
             timeout=8
         )
         yanit.raise_for_status()
@@ -1433,7 +1433,7 @@ def _global_ecmwf_carpraz_kontrol(enlem: float, boylam: float) -> dict:
 @st.cache_data(ttl=1800, show_spinner=False)
 def _met_norway_yedek_veri(enlem, boylam):
     url = f"https://api.met.no/weatherapi/locationforecast/2.0/compact?lat={enlem:.4f}&lon={boylam:.4f}"
-    headers = {"User-Agent": "AtmosAI/1.0 github.com/rawaddrawad2005/atmos-aii"}
+    headers = {"User-Agent": "Atmos/1.0 github.com/rawaddrawad2005/atmos-aii"}
     r = requests.get(url, headers=headers, timeout=10)
     r.raise_for_status()
     ts = r.json()["properties"]["timeseries"]
@@ -3284,7 +3284,7 @@ def _sesli_ajan_yanitla(
         sehir_adi = veri_dict["tam_ad"] if veri_dict else "None"
         son_gecmis = "\n".join([f"{m['role']}: {m['text']}" for m in (gecmis or [])[-6:]])
         prompt = (
-            "You are ATMOS, a warm, patient, friendly multilingual voice phone-call weather assistant.\n"
+            "You are Atmos, a warm, patient, friendly multilingual voice phone-call weather assistant.\n"
             "You speak ALL languages fluently (Arabic, English, Turkish, Kurdish, Persian, Italian, German, French, Spanish, Russian, Hindi, Urdu, Chinese, Japanese, Korean, and any other language in the world).\n"
             "The caller may NOT know how to read or write, so speak simply and naturally like a helpful human on the phone.\n"
             f"DEFAULT LANGUAGE (if caller language is ambiguous): {dp['prompt_dil']} ({varsayilan_kod}).\n"
@@ -3473,7 +3473,7 @@ if "son_ses_kayit_hash" not in st.session_state:
 # --- ÜST HEADER, DİL SEÇİCİ & FORM ARAMA ---
 h_col1, h_col2, h_col3 = st.columns([1.6, 3.2, 1.3])
 with h_col1:
-    st.markdown("<div style='font:800 20px Montserrat,sans-serif; padding-top:10px;'>ATMOS • AI</div>", unsafe_allow_html=True)
+    st.markdown("<div style='font:800 20px Montserrat,sans-serif; padding-top:10px;'>Atmos</div>", unsafe_allow_html=True)
 with h_col3:
     secili_dil = st.selectbox(
         "Dil / Language",
