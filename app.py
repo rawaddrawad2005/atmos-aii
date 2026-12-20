@@ -1014,6 +1014,11 @@ def _paralel_veri_cek_koordinat(enlem: float, boylam: float, tam_ad: str, rakim:
         ecmwf_veri = f_ecmwf.result()
         met_veri = f_met.result() if f_met is not None else None
 
+        if not isinstance(veri, dict) or "current" not in veri:
+         hata_mesaji = veri.get("reason", "Hava durumu verisi alınamadı (API limiti veya bağlantı hatası).") if isinstance(veri, dict) else "Sunucudan geçersiz yanıt geldi."
+         st.error(f"Open-Meteo Hatası: {hata_mesaji}")
+         st.stop()
+
     cur = veri["current"]
     saatlik = veri["hourly"]
     gunluk = veri["daily"]
