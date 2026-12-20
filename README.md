@@ -1,5 +1,5 @@
 # ATMOS • AI 🌤️
-
+**Canlı Uygulama:** [ATMOS • AI'yi Aç](https://atmos-aii.streamlit.app)
 Streamlit ve Google Gemini API ile geliştirilmiş, yapay zeka destekli etkileşimli hava durumu uygulaması.
 
 ## Özellikler
@@ -12,5 +12,5 @@ Streamlit ve Google Gemini API ile geliştirilmiş, yapay zeka destekli etkileş
 
 1. Depoyu klonlayın:
    ```bash
-   git clone [https://github.com/rawaddrawad2005/atmos-aii.git](https://github.com/rawaddrawad2005/atmos-aii.git)
-   cd atmos-aii
+   git clone https://github.com/rawaddrawad2005/atmos-aii.git
+cd atmos-aii
