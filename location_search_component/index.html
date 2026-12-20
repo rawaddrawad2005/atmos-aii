@@ -1,0 +1,209 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; font-family: Arial, sans-serif; background: transparent; }
+    .search { position: relative; width: 100%; }
+    .row { display: flex; gap: 10px; align-items: center; }
+    input {
+      flex: 1; min-width: 0; height: 46px; border: 1px solid #d5d9df;
+      border-radius: 9px; padding: 0 15px; font-size: 15px; outline: none;
+      background: #fff; color: #172033;
+    }
+    input:focus { border-color: #7c8ba1; box-shadow: 0 0 0 1px #7c8ba1; }
+    .submit {
+      height: 46px; min-width: 105px; padding: 0 20px; border: 0;
+      border-radius: 9px; background: #111827; color: #fff;
+      font-size: 14px; font-weight: 600; cursor: pointer;
+    }
+    .dropdown {
+      display: none; position: absolute; z-index: 9999; top: 50px; left: 0;
+      width: calc(100% - 115px); max-height: 290px; overflow-y: auto;
+      background: #fff; border: 1px solid #e1e4e8; border-radius: 0 0 12px 12px;
+      box-shadow: 0 10px 24px rgba(0,0,0,.18); padding: 5px;
+    }
+    .dropdown.open { display: block; }
+    .option {
+      display: block; width: 100%; min-height: 42px; border: 0; border-radius: 7px;
+      padding: 8px 12px; background: transparent; color: #202124;
+      text-align: left; font-size: 14px; cursor: pointer;
+    }
+    .option:hover, .option:focus { background: #f1f3f4; outline: none; }
+    .empty { padding: 12px; color: #697386; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="search">
+    <div class="row">
+      <input id="query" type="text" autocomplete="off" spellcheck="false">
+      <button id="submit" class="submit" type="button">Ara</button>
+    </div>
+    <div id="dropdown" class="dropdown" role="listbox"></div>
+  </div>
+  <script>
+    const input = document.getElementById("query");
+    const submitButton = document.getElementById("submit");
+    const dropdown = document.getElementById("dropdown");
+    let args = {};
+    let initialised = false;
+    let timer = null;
+    let dropdownClosed = false;
+    let suggestions = [];
+
+    function sendValue(value) {
+      window.parent.postMessage({
+        isStreamlitMessage: true,
+        type: "streamlit:setComponentValue",
+        value
+      }, "*");
+    }
+
+    function setHeight(height) {
+      window.parent.postMessage({
+        isStreamlitMessage: true,
+        type: "streamlit:setFrameHeight",
+        height
+      }, "*");
+    }
+
+    function closeDropdown() {
+      dropdown.classList.remove("open");
+      dropdown.replaceChildren();
+      setHeight(58);
+    }
+
+    function toLocation(item) {
+      if (item.etiket) return item;
+      const parts = [item.name, item.admin1, item.country].filter(Boolean);
+      return {
+        ...item,
+        etiket: [...new Set(parts)].join(", "),
+        elevation: item.elevation || 0
+      };
+    }
+
+    function showSuggestions(items, query) {
+      suggestions = items;
+      dropdown.replaceChildren();
+      if (!query || !document.activeElement.isSameNode(input)) {
+        closeDropdown();
+        return;
+      }
+      if (!items.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = "Eşleşen konum bulunamadı";
+        dropdown.appendChild(empty);
+      } else {
+        items.forEach((item, index) => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "option";
+          button.setAttribute("role", "option");
+          button.textContent = `⌕  ${item.etiket}`;
+          button.addEventListener("mousedown", event => event.preventDefault());
+          button.addEventListener("click", () => {
+            const location = toLocation(item);
+            input.value = location.etiket;
+            dropdownClosed = true;
+            closeDropdown();
+            sendValue({
+              id: `${Date.now()}-${Math.random()}`,
+              kind: "select",
+              query: location.name,
+              location
+            });
+          });
+          dropdown.appendChild(button);
+        });
+      }
+      dropdown.classList.add("open");
+      setHeight(Math.min(58 + Math.max(1, items.length) * 44 + 12, 360));
+    }
+
+    function submitQuery() {
+      const query = input.value.trim();
+      if (!query) return;
+      dropdownClosed = true;
+      closeDropdown();
+      sendValue({
+        id: `${Date.now()}-${Math.random()}`,
+        kind: "submit",
+        query
+      });
+    }
+
+    input.addEventListener("input", () => {
+      dropdownClosed = false;
+      suggestions = [];
+      clearTimeout(timer);
+      closeDropdown();
+      const query = input.value.trim();
+      if (!query) return;
+      timer = setTimeout(() => {
+        sendValue({
+          id: `${Date.now()}-${Math.random()}`,
+          kind: "typing",
+          query
+        });
+      }, 180);
+    });
+    input.addEventListener("keydown", event => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        if (suggestions.length) {
+          const location = toLocation(suggestions[0]);
+          input.value = location.etiket;
+          dropdownClosed = true;
+          closeDropdown();
+          sendValue({
+            id: `${Date.now()}-${Math.random()}`,
+            kind: "select",
+            query: location.name,
+            location
+          });
+        } else {
+          submitQuery();
+        }
+      } else if (event.key === "Escape") {
+        dropdownClosed = true;
+        suggestions = [];
+        closeDropdown();
+      }
+    });
+    input.addEventListener("focus", () => {
+      if (input.value.trim() && args.suggestion_query === input.value && !dropdownClosed) {
+        showSuggestions(args.suggestions || [], input.value);
+      }
+    });
+    submitButton.addEventListener("click", submitQuery);
+
+    window.addEventListener("message", event => {
+      if (!event.data || event.data.type !== "streamlit:render") return;
+      args = event.data.args || {};
+      input.placeholder = args.placeholder || "Şehir, il veya ülke ara";
+      submitButton.textContent = args.button_label || "Ara";
+      if (!initialised) {
+        input.value = args.initial_query || "";
+        initialised = true;
+      }
+      if (
+        !dropdownClosed &&
+        args.suggestion_query &&
+        args.suggestion_query === input.value
+      ) {
+        showSuggestions(args.suggestions || [], input.value);
+      }
+    });
+
+    window.parent.postMessage({
+      isStreamlitMessage: true,
+      type: "streamlit:componentReady",
+      apiVersion: 1
+    }, "*");
+    setHeight(58);
+  </script>
+</body>
+</html>

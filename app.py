@@ -1,0 +1,3273 @@
+import os
+import io
+import re
+import json
+import wave
+import time
+import base64
+import random
+import hashlib
+import urllib.parse
+import unicodedata
+import requests
+import pandas as pd
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+import streamlit as st
+import streamlit.components.v1 as components
+from datetime import datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
+from html import escape
+from streamlit_autorefresh import st_autorefresh
+from google import genai
+from google.genai import types
+from google.genai.errors import ServerError, APIError
+
+# --- SAYFA AYARLARI ---
+st.set_page_config(
+    page_title="ATMOS • AI | Sinoptik Hava Ajanı",
+    page_icon="🌤️",
+    layout="wide",
+    initial_sidebar_state="collapsed"
+)
+
+OTOMATIK_YENILEME_SAYACI = st_autorefresh(interval=10 * 60 * 1000, key="weather_day_night_refresh")
+
+_LOCATION_SEARCH = components.declare_component(
+    "atmos_location_search",
+    path=os.path.join(os.path.dirname(__file__), "location_search_component")
+)
+_MAP_PICKER = components.declare_component(
+    "atmos_map_picker",
+    path=os.path.join(os.path.dirname(__file__), "map_picker_component")
+)
+_VOICE_CALL = components.declare_component(
+    "atmos_voice_call",
+    path=os.path.join(os.path.dirname(__file__), "voice_call_component")
+)
+_NOMINATIM_LOCK = Lock()
+_NOMINATIM_LAST_REQUEST = 0.0
+
+# --- GÜVENLİ API ANAHTARI OKUMA ---
+try:
+    API_KEY = st.secrets["GEMINI_API_KEY"]
+except Exception:
+    API_KEY = os.environ.get("GEMINI_API_KEY", "")
+
+client = genai.Client(api_key=API_KEY)
+MODELLER = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+TTS_MODELLER = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts", "gemini-2.5-flash-tts"]
+
+# --- TEMEL DİL SÖZLÜĞÜ + TÜM DÜNYA DİLLERİ ---
+TEMEL_DIL_PAKETLERI = {
+    "Türkçe": {
+        "api_dil": "tr",
+        "prompt_dil": "Turkish",
+        "arama_placeholder": "Bölge veya şehir adını giriniz",
+        "ara_buton": "Ara",
+        "yukleniyor": "{sehir} atmosfer verileri alınıyor...",
+        "hatali_bolge": "Bölge adını doğru giriniz. '{sehir}' için tam eşleşen bir şehir veya bölge bulunamadı.",
+        "canli_telemetri": "Canlı Uydu Telemetrisi",
+        "yerel_saat_etiket": "Yerel Saat",
+        "durum": {"sun": "Güneşli", "night": "Gece açık", "cloud": "Bulutlu", "rain": "Yağmurlu", "snow": "Karlı"},
+        "durum_detay": {"sun": "Açık / Güneşli", "night": "Açık gece", "cloud": "Çok Bulutlu", "rain": "Yağışlı", "snow": "Kar Yağışlı"},
+        "en_yuksek_dusuk": "En yüksek {hi}° · En düşük {lo}° · Basınç {basinc} hPa",
+        "hissedilen": "Hissedilen",
+        "ruzgar": "Rüzgar",
+        "nem": "Nem Oranı",
+        "hava_kalitesi": "Hava Kalitesi (PM2.5)",
+        "saatlik_serit_baslik": "Saatlik Atmosfer Akışı (Yerel Saate Göre)",
+        "gunluk_tablo_baslik": "7 Günlük Kesin Meteoroloji Tahmini",
+        "kolon_gun": "Gün",
+        "kolon_durum": "Durum",
+        "kolon_min": "Min",
+        "kolon_maks": "Maks",
+        "kolon_yagis": "Yağış",
+        "kolon_ruzgar": "Rüzgar",
+        "bugun": "Bugün",
+        "gunler": ["Pzt", "Sal", "Çar", "Per", "Cum", "Cts", "Paz"],
+        "saatlik_tablo_baslik": "Saatlik Detaylı Telemetri Değerleri",
+        "kolon_saat": "Saat",
+        "kolon_hava": "Hava",
+        "kolon_sic": "Sıc.",
+        "kolon_his": "His.",
+        "brifing_baslik": "ATMOS-AI Sinoptik Brifing",
+        "harita_baslik": "İstasyon Uydu Konumu",
+        "sekme_18s": "📈 18 Saatlik Analiz",
+        "sekme_7g": "📊 7 Günlük Analiz",
+        "grafik_ruzgar": "Rüzgar (km/s)",
+        "grafik_sic": "Sıcaklık (°C)",
+        "grafik_his": "Hissedilen (°C)",
+        "grafik_maks": "Maks (°C)",
+        "grafik_min": "Min (°C)",
+        "grafik_yagis": "Yağış (%)",
+        "api_yok": "GEMINI_API_KEY tanımlı değil. Lütfen Streamlit Secrets veya ortam değişkenini kontrol edin.",
+        "servis_yogun": "Canlı meteoroloji telemetrisi aktif; yapay zeka yorum servisi şu an yoğun.",
+    },
+    "English": {
+        "api_dil": "en",
+        "prompt_dil": "English",
+        "arama_placeholder": "Enter region or city name",
+        "ara_buton": "Search",
+        "yukleniyor": "Fetching atmospheric data for {sehir}...",
+        "hatali_bolge": "Please enter the region name correctly. No exact city or region match was found for '{sehir}'.",
+        "canli_telemetri": "Live Satellite Telemetry",
+        "yerel_saat_etiket": "Local Time",
+        "durum": {"sun": "Sunny", "night": "Clear night", "cloud": "Cloudy", "rain": "Rainy", "snow": "Snowy"},
+        "durum_detay": {"sun": "Clear / Sunny", "night": "Clear night", "cloud": "Overcast", "rain": "Rainy", "snow": "Snowfall"},
+        "en_yuksek_dusuk": "High {hi}° · Low {lo}° · Pressure {basinc} hPa",
+        "hissedilen": "Feels Like",
+        "ruzgar": "Wind",
+        "nem": "Humidity",
+        "hava_kalitesi": "Air Quality (PM2.5)",
+        "saatlik_serit_baslik": "Hourly Atmospheric Flow (Local Time)",
+        "gunluk_tablo_baslik": "7-Day Precision Weather Forecast",
+        "kolon_gun": "Day",
+        "kolon_durum": "Condition",
+        "kolon_min": "Min",
+        "kolon_maks": "Max",
+        "kolon_yagis": "Precip.",
+        "kolon_ruzgar": "Wind",
+        "bugun": "Today",
+        "gunler": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+        "saatlik_tablo_baslik": "Hourly Detailed Telemetry",
+        "kolon_saat": "Hour",
+        "kolon_hava": "Wx",
+        "kolon_sic": "Temp.",
+        "kolon_his": "Feels",
+        "brifing_baslik": "ATMOS-AI Synoptic Briefing",
+        "harita_baslik": "Station Satellite Location",
+        "sekme_18s": "📈 18-Hour Analysis",
+        "sekme_7g": "📊 7-Day Analysis",
+        "grafik_ruzgar": "Wind (km/h)",
+        "grafik_sic": "Temperature (°C)",
+        "grafik_his": "Feels Like (°C)",
+        "grafik_maks": "Max (°C)",
+        "grafik_min": "Min (°C)",
+        "grafik_yagis": "Precipitation (%)",
+        "api_yok": "GEMINI_API_KEY is missing. Please check Streamlit Secrets or environment variables.",
+        "servis_yogun": "Live meteorological telemetry is active; AI commentary service is currently busy.",
+    },
+    "العربية": {
+        "api_dil": "ar",
+        "prompt_dil": "Arabic",
+        "arama_placeholder": "أدخل اسم المنطقة أو المدينة",
+        "ara_buton": "بحث",
+        "yukleniyor": "جاري جلب بيانات الغلاف الجوي لـ {sehir}...",
+        "hatali_bolge": "يرجى إدخال اسم المنطقة بشكل صحيح. لم يتم العثور على تطابق دقيق لـ '{sehir}'.",
+        "canli_telemetri": "البيانات الفضائية المباشرة",
+        "yerel_saat_etiket": "الوقت المحلي",
+        "durum": {"sun": "مشمس", "night": "سماء صافية ليلاً", "cloud": "غائم", "rain": "ممطر", "snow": "مثلج"},
+        "durum_detay": {"sun": "صافٍ / مشمس", "night": "سماء صافية ليلاً", "cloud": "غائم جزئياً/كلياً", "rain": "هطول مطري", "snow": "تساقط ثلوج"},
+        "en_yuksek_dusuk": "العظمى {hi}° · الصغرى {lo}° · الضغط {basinc} hPa",
+        "hissedilen": "المحسوسة",
+        "ruzgar": "الرياح",
+        "nem": "الرطوبة",
+        "hava_kalitesi": "جودة الهواء (PM2.5)",
+        "saatlik_serit_baslik": "التدفق الجوي بالساعة (حسب التوقيت المحلي)",
+        "gunluk_tablo_baslik": "توقعات الطقس الدقيقة لـ 7 أيام",
+        "kolon_gun": "اليوم",
+        "kolon_durum": "الحالة",
+        "kolon_min": "الصغرى",
+        "kolon_maks": "العظمى",
+        "kolon_yagis": "الأمطار",
+        "kolon_ruzgar": "الرياح",
+        "bugun": "اليوم",
+        "gunler": ["الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد"],
+        "saatlik_tablo_baslik": "تفاصيل القياسات بالساعة",
+        "kolon_saat": "الساعة",
+        "kolon_hava": "الجو",
+        "kolon_sic": "الحرارة",
+        "kolon_his": "المحسوسة",
+        "brifing_baslik": "التقرير السينوبتيكي ATMOS-AI",
+        "harita_baslik": "موقع المحطة الفضائي",
+        "sekme_18s": "📈 تحليل 18 ساعة",
+        "sekme_7g": "📊 تحليل 7 أيام",
+        "grafik_ruzgar": "الرياح (كم/س)",
+        "grafik_sic": "الحرارة (°C)",
+        "grafik_his": "المحسوسة (°C)",
+        "grafik_maks": "العظمى (°C)",
+        "grafik_min": "الصغرى (°C)",
+        "grafik_yagis": "الأمطار (%)",
+        "api_yok": "مفتاح GEMINI_API_KEY غير متوفر. يرجى التحقق من إعدادات Secrets.",
+        "servis_yogun": "بيانات الأرصاد المباشرة نشطة؛ خدمة التحليل بالذكاء الاصطناعي مشغولة حالياً.",
+    },
+    "Italiano": {
+        "api_dil": "it",
+        "prompt_dil": "Italian",
+        "arama_placeholder": "Inserisci regione o città",
+        "ara_buton": "Cerca",
+        "yukleniyor": "Recupero dati atmosferici per {sehir}...",
+        "hatali_bolge": "Inserisci correttamente il nome della regione. Nessuna corrispondenza esatta trovata per '{sehir}'.",
+        "canli_telemetri": "Telemetria Satellitare in Tempo Reale",
+        "yerel_saat_etiket": "Ora Locale",
+        "durum": {"sun": "Soleggiato", "night": "Sereno di notte", "cloud": "Nuvoloso", "rain": "Piovoso", "snow": "Nevoso"},
+        "durum_detay": {"sun": "Sereno / Soleggiato", "night": "Sereno di notte", "cloud": "Molto Nuvoloso", "rain": "Pioggia", "snow": "Neve"},
+        "en_yuksek_dusuk": "Max {hi}° · Min {lo}° · Pressione {basinc} hPa",
+        "hissedilen": "Percepita",
+        "ruzgar": "Vento",
+        "nem": "Umidità",
+        "hava_kalitesi": "Qualità Aria (PM2.5)",
+        "saatlik_serit_baslik": "Flusso Atmosferico Orario (Ora Locale)",
+        "gunluk_tablo_baslik": "Previsioni Meteo Dettagliate a 7 Giorni",
+        "kolon_gun": "Giorno",
+        "kolon_durum": "Condizioni",
+        "kolon_min": "Min",
+        "kolon_maks": "Max",
+        "kolon_yagis": "Pioggia",
+        "kolon_ruzgar": "Vento",
+        "bugun": "Oggi",
+        "gunler": ["Lun", "Mar", "Mer", "Gio", "Ven", "Sab", "Dom"],
+        "saatlik_tablo_baslik": "Telemetria Dettagliata Oraria",
+        "kolon_saat": "Ora",
+        "kolon_hava": "Meteo",
+        "kolon_sic": "Temp.",
+        "kolon_his": "Perc.",
+        "brifing_baslik": "Briefing Sinottico ATMOS-AI",
+        "harita_baslik": "Posizione Satellitare Stazione",
+        "sekme_18s": "📈 Analisi 18 Ore",
+        "sekme_7g": "📊 Analisi 7 Giorni",
+        "grafik_ruzgar": "Vento (km/h)",
+        "grafik_sic": "Temperatura (°C)",
+        "grafik_his": "Percepita (°C)",
+        "grafik_maks": "Max (°C)",
+        "grafik_min": "Min (°C)",
+        "grafik_yagis": "Precipitazioni (%)",
+        "api_yok": "GEMINI_API_KEY mancante. Controlla Streamlit Secrets o le variabili d'ambiente.",
+        "servis_yogun": "La telemetria meteo in tempo reale è attiva; il servizio AI è attualmente occupato.",
+    },
+}
+
+EK_DILLER = {
+    "Deutsch": ("de", "German"),
+    "Français": ("fr", "French"),
+    "Español": ("es", "Spanish"),
+    "Português": ("pt", "Portuguese"),
+    "Русский": ("ru", "Russian"),
+    "中文 (简体)": ("zh", "Simplified Chinese"),
+    "中文 (繁體)": ("zh", "Traditional Chinese"),
+    "日本語": ("ja", "Japanese"),
+    "한국어": ("ko", "Korean"),
+    "Kurdî (Kurmancî)": ("ku", "Kurdish (Kurmanji)"),
+    "کوردی (سۆرانی)": ("ku", "Kurdish (Sorani)"),
+    "فارسی": ("fa", "Persian (Farsi)"),
+    "Azərbaycan dili": ("az", "Azerbaijani"),
+    "Oʻzbekcha": ("uz", "Uzbek"),
+    "Қазақша": ("kk", "Kazakh"),
+    "Кыргызча": ("ky", "Kyrgyz"),
+    "Türkmençe": ("tk", "Turkmen"),
+    "ئۇيغۇرچە": ("ug", "Uyghur"),
+    "हिन्दी": ("hi", "Hindi"),
+    "اردو": ("ur", "Urdu"),
+    "বাংলা": ("bn", "Bengali"),
+    "ਪੰਜਾਬੀ": ("pa", "Punjabi"),
+    "தமிழ்": ("ta", "Tamil"),
+    "తెలుగు": ("te", "Telugu"),
+    "മലയാളം": ("ml", "Malayalam"),
+    "मराठी": ("mr", "Marathi"),
+    "ગુજરાતી": ("gu", "Gujarati"),
+    "ಕನ್ನಡ": ("kn", "Kannada"),
+    "नेपाली": ("ne", "Nepali"),
+    "සිංහල": ("si", "Sinhala"),
+    "Bahasa Indonesia": ("id", "Indonesian"),
+    "Bahasa Melayu": ("ms", "Malay"),
+    "ไทย": ("th", "Thai"),
+    "Tiếng Việt": ("vi", "Vietnamese"),
+    "Filipino": ("tl", "Filipino (Tagalog)"),
+    "Nederlands": ("nl", "Dutch"),
+    "Polski": ("pl", "Polish"),
+    "Українська": ("uk", "Ukrainian"),
+    "Čeština": ("cs", "Czech"),
+    "Slovenčina": ("sk", "Slovak"),
+    "Română": ("ro", "Romanian"),
+    "Български": ("bg", "Bulgarian"),
+    "Magyar": ("hu", "Hungarian"),
+    "Ελληνικά": ("el", "Greek"),
+    "Svenska": ("sv", "Swedish"),
+    "Norsk": ("no", "Norwegian"),
+    "Dansk": ("da", "Danish"),
+    "Suomi": ("fi", "Finnish"),
+    "Íslenska": ("is", "Icelandic"),
+    "עברית": ("he", "Hebrew"),
+    "Kiswahili": ("sw", "Swahili"),
+    "አማርኛ": ("am", "Amharic"),
+    "Soomaali": ("so", "Somali"),
+    "Hausa": ("ha", "Hausa"),
+    "Yorùbá": ("yo", "Yoruba"),
+    "Afrikaans": ("af", "Afrikaans"),
+    "Català": ("ca", "Catalan"),
+    "Hrvatski": ("hr", "Croatian"),
+    "Српски": ("sr", "Serbian"),
+    "Bosanski": ("bs", "Bosnian"),
+    "Slovenščina": ("sl", "Slovenian"),
+    "Shqip": ("sq", "Albanian"),
+    "Македонски": ("mk", "Macedonian"),
+    "ქართული": ("ka", "Georgian"),
+    "Հայերեն": ("hy", "Armenian"),
+    "Lietuvių": ("lt", "Lithuanian"),
+    "Latviešu": ("lv", "Latvian"),
+    "Eesti": ("et", "Estonian"),
+    "پښتو": ("ps", "Pashto"),
+    "Malti": ("mt", "Maltese"),
+}
+
+RTL_DILLER = {"العربية", "فارسی", "اردو", "کوردی (سۆرانی)", "پښتو", "ئۇيغۇرچە", "עברית"}
+
+
+def _dil_paketi_getir(dil_adi: str) -> dict:
+    if dil_adi in TEMEL_DIL_PAKETLERI:
+        return TEMEL_DIL_PAKETLERI[dil_adi]
+    baz = dict(TEMEL_DIL_PAKETLERI["English"])
+    api_kod, prompt_adi = EK_DILLER.get(dil_adi, ("en", dil_adi))
+    baz["api_dil"] = api_kod
+    baz["prompt_dil"] = prompt_adi
+    return baz
+
+
+TUM_DILLER = list(TEMEL_DIL_PAKETLERI.keys()) + list(EK_DILLER.keys())
+
+OZELLIK_METINLERI = {
+    "Türkçe": {
+        "source": "Veri kaynağı",
+        "updated": "Son güncelleme",
+        "favorite_add": "☆ Favorilere ekle",
+        "favorite_remove": "★ Favorilerden çıkar",
+        "saved_locations": "Favoriler ve son konumlar",
+        "choose_location": "Konum seç",
+        "open_location": "Konumu aç",
+        "no_saved": "Henüz kaydedilmiş konum yok.",
+        "compare": "Şehirleri karşılaştır",
+        "compare_help": "Karşılaştırmak için en fazla 3 konum seç.",
+        "rain_alert": "Yağmur uyarısı",
+        "snow_alert": "Kar uyarısı",
+        "now": "Şimdi",
+        "location_unknown": "Yerleşim adı bulunamadı; hava durumu seçilen koordinata göre gösteriliyor.",
+        "map": "Haritadan konum seç",
+        "map_help": "Haritaya tıklayarak hava durumunu görmek istediğin noktayı seç.",
+        "temperature": "Sıcaklık",
+        "location": "Konum",
+        "minimum": "En düşük",
+        "maximum": "En yüksek",
+        "precipitation": "Yağış (mm)",
+        "weather_code": "Hava kodu",
+        "error": "Hata",
+        "humidity": "Nem",
+        "wind": "Rüzgar",
+        "condition": "Durum",
+        "no_alert": "Önümüzdeki saatler için belirgin yağmur veya kar uyarısı yok.",
+        "tomorrow_report": "Yarın için hava durumu raporu",
+        "tomorrow": "YARIN",
+        "temperature_range": "Günlük sıcaklık",
+        "precipitation_chance": "Yağış olasılığı",
+        "report_location_hint": "Rapor, ekranda seçili konum için hazırlanır. Şehir değiştirmek için aramayı veya haritayı kullan.",
+        "report_delivery_hint": "Rapor uygulama açıkken görünür; uygulama kapalıyken bildirim gönderilmez.",
+        "best_hours": "Dışarı çıkmak için en uygun saatler",
+        "outdoor_advice": "Ben olsam {hours} arasında çıkardım. Yağış ihtimali yaklaşık %{rain}, rüzgâr en fazla {wind} km/s görünüyor. Yine de çıkmadan önce son tahmine göz at.",
+        "caution_advice": "Yarın için çok rahat bir aralık görünmüyor; en sakin seçenek {hours}. Yağış ihtimali yaklaşık %{rain}, rüzgâr en fazla {wind} km/s. Mümkünse planını esnek tut ve çıkmadan önce tahmini kontrol et.",
+        "umbrella_tip": " Şemsiyeni yanına al derim.",
+        "wind_tip": " Açık alanlarda rüzgâra dikkat et.",
+        "cold_tip": " Üşümemek için kat kat giyin.",
+        "heat_tip": " Su almayı ve gölgede mola vermeyi unutma.",
+        "mild_tip": " Hava dışarı çıkmak için fena görünmüyor.",
+        "advice_unavailable": "Yarının saatlik tahmini şu an alınamadı; en iyi saat aralığını güvenilir biçimde seçemiyorum.",
+        "voice_call": "Sesli Ara",
+        "voice_assistant_title": "ATMOS Sesli Asistan",
+        "voice_assistant_sub": "74 dil · Sesle sor veya özet dinle",
+        "voice_listen": "Dinle",
+        "voice_stop": "Durdur",
+        "voice_hangup": "Kapat",
+        "voice_mute": "Sessiz",
+        "voice_unmute": "Aç",
+        "voice_muted": "Mikrofon kapalı",
+        "voice_replay": "Tekrar",
+        "voice_listening": "Dinliyor...",
+        "voice_thinking": "Bakıyorum...",
+        "voice_speaking": "Konuşuyor...",
+        "voice_tap_speak": "Konuşmak için dokun",
+        "voice_mic_blocked": "Mikrofon kullanılamıyor",
+        "voice_greeting": "Merhaba! Ben Atmos sesli hava asistanınız. {sehir} için hava durumunu anlatabilirim ya da başka bir şehir sorabilirsiniz. Sizi dinliyorum.",
+        "voice_no_speech": "Sizi duyamadım, tekrar söyleyebilir misiniz?",
+        "voice_mic_error": "Mikrofon izni kapalı. Tarayıcıdan mikrofon iznini açın veya aşağıdaki yedek ses kaydını kullanın.",
+        "voice_unsupported": "Bu tarayıcı canlı ses tanımayı desteklemiyor. Aşağıdaki mikrofon kaydı ile konuşabilirsiniz.",
+        "voice_fallback_title": "Mikrofonla sesli soru sor (yedek)",
+        "voice_fallback_help": "Canlı arama çalışmazsa mikrofona basıp konuşun; asistan sizi dinleyip sesli cevap verir.",
+        "voice_city_not_found": "Maalesef {sehir} şehrini bulamadım. Şehir adını tekrar söyleyebilir misiniz?",
+        "voice_busy": "Şu an yapay zeka yanıt veremiyor ama canlı hava durumunu hemen anlatayım.",
+    },
+    "English": {
+        "source": "Data source",
+        "updated": "Last updated",
+        "favorite_add": "☆ Add to favorites",
+        "favorite_remove": "★ Remove from favorites",
+        "saved_locations": "Favorites and recent locations",
+        "choose_location": "Choose a location",
+        "open_location": "Open location",
+        "no_saved": "No saved locations yet.",
+        "compare": "Compare cities",
+        "compare_help": "Choose up to 3 locations to compare.",
+        "rain_alert": "Rain alert",
+        "snow_alert": "Snow alert",
+        "now": "Now",
+        "location_unknown": "No nearby place name found; weather is shown for the selected coordinates.",
+        "map": "Choose location on map",
+        "map_help": "Click the map to get weather for a point.",
+        "temperature": "Temperature",
+        "location": "Location",
+        "minimum": "Low",
+        "maximum": "High",
+        "precipitation": "Precipitation (mm)",
+        "weather_code": "Weather code",
+        "error": "Error",
+        "humidity": "Humidity",
+        "wind": "Wind",
+        "condition": "Condition",
+        "no_alert": "No notable rain or snow alerts in the coming hours.",
+        "tomorrow_report": "Tomorrow's weather report",
+        "tomorrow": "TOMORROW",
+        "temperature_range": "Temperature range",
+        "precipitation_chance": "Precipitation chance",
+        "report_location_hint": "This report uses the currently selected location. Search for another city or choose one on the map to change it.",
+        "report_delivery_hint": "The report appears while the app is open; no notification is sent while it is closed.",
+        "best_hours": "Best time to go outside",
+        "outdoor_advice": "If it were me, I'd head out between {hours}. Rain chance is about {rain}%, with winds up to {wind} km/h. Still, check the latest forecast before you go.",
+        "caution_advice": "There isn't a particularly comfortable stretch tomorrow; {hours} looks like the calmest option. Rain chance is about {rain}%, with winds up to {wind} km/h. Keep plans flexible and check the forecast before heading out.",
+        "umbrella_tip": " I'd bring an umbrella.",
+        "wind_tip": " Take care in exposed areas; it may be windy.",
+        "cold_tip": " Dress in layers to stay warm.",
+        "heat_tip": " Bring water and take breaks in the shade.",
+        "mild_tip": " The weather looks fairly comfortable for being outside.",
+        "advice_unavailable": "Tomorrow's hourly forecast is unavailable, so I can't reliably pick the best time.",
+        "voice_call": "Voice Call",
+        "voice_assistant_title": "ATMOS Voice Assistant",
+        "voice_assistant_sub": "74 languages · Speak or listen",
+        "voice_listen": "Listen",
+        "voice_stop": "Stop",
+        "voice_hangup": "Hang Up",
+        "voice_mute": "Mute",
+        "voice_unmute": "Unmute",
+        "voice_muted": "Microphone muted",
+        "voice_replay": "Replay",
+        "voice_listening": "Listening...",
+        "voice_thinking": "Checking...",
+        "voice_speaking": "Speaking...",
+        "voice_tap_speak": "Tap to speak",
+        "voice_mic_blocked": "Microphone unavailable",
+        "voice_greeting": "Hello! I am Atmos, your voice weather assistant. I can tell you the weather for {sehir}, or you can ask about another city. I am listening.",
+        "voice_no_speech": "I could not hear you. Could you say that again?",
+        "voice_mic_error": "Microphone permission is blocked. Allow microphone access or use the backup voice recorder below.",
+        "voice_unsupported": "This browser does not support live speech recognition. You can use the voice recorder below to talk.",
+        "voice_fallback_title": "Ask by voice recording (backup)",
+        "voice_fallback_help": "If live calling does not work in your browser, record your question here and the assistant will answer aloud.",
+        "voice_city_not_found": "Sorry, I could not find {sehir}. Could you say the city name again?",
+        "voice_busy": "The AI service is busy right now, so let me read you the live weather summary.",
+    },
+    "العربية": {
+        "source": "مصدر البيانات",
+        "updated": "آخر تحديث",
+        "favorite_add": "☆ أضف إلى المفضلة",
+        "favorite_remove": "★ إزالة من المفضلة",
+        "saved_locations": "المفضلة والمواقع الأخيرة",
+        "choose_location": "اختر موقعاً",
+        "open_location": "افتح الموقع",
+        "no_saved": "لا توجد مواقع محفوظة بعد.",
+        "compare": "مقارنة المدن",
+        "compare_help": "اختر حتى 3 مواقع للمقارنة.",
+        "rain_alert": "تنبيه المطر",
+        "snow_alert": "تنبيه الثلوج",
+        "now": "الآن",
+        "location_unknown": "لم يتم العثور على اسم مكان قريب؛ يتم عرض الطقس للإحداثيات المحددة.",
+        "map": "اختر موقعاً على الخريطة",
+        "map_help": "انقر على الخريطة لمعرفة الطقس في الموقع.",
+        "temperature": "درجة الحرارة",
+        "location": "الموقع",
+        "minimum": "الصغرى",
+        "maximum": "العظمى",
+        "precipitation": "الأمطار (مم)",
+        "weather_code": "رمز الطقس",
+        "error": "خطأ",
+        "humidity": "الرطوبة",
+        "wind": "الرياح",
+        "condition": "الحالة",
+        "no_alert": "لا توجد تنبيهات مهمة للمطر أو الثلج في الساعات القادمة.",
+        "tomorrow_report": "تقرير الطقس ليوم غد",
+        "tomorrow": "غداً",
+        "temperature_range": "نطاق الحرارة",
+        "precipitation_chance": "احتمال هطول الأمطار",
+        "report_location_hint": "يستخدم هذا التقرير الموقع المحدد حالياً. ابحث عن مدينة أخرى أو اختر موقعاً على الخريطة لتغييره.",
+        "report_delivery_hint": "يظهر التقرير عند فتح التطبيق؛ لا يتم إرسال إشعار عند إغلاقه.",
+        "best_hours": "أفضل وقت للخروج",
+        "outdoor_advice": "لو كنت مكانك، سأخرج بين {hours}. احتمال المطر نحو %{rain} والرياح تصل إلى {wind} كم/س. تحقق من آخر تحديث قبل الخروج.",
+        "caution_advice": "لا توجد فترة مريحة جداً غداً؛ تبدو {hours} الأهدأ. احتمال المطر نحو %{rain} والرياح تصل إلى {wind} كم/س. اجعل خطتك مرنة وتحقق من التوقعات قبل الخروج.",
+        "umbrella_tip": " خذ مظلة معك.",
+        "wind_tip": " انتبه للرياح في الأماكن المكشوفة.",
+        "cold_tip": " ارتدِ طبقات ملابس لتبقى دافئاً.",
+        "heat_tip": " خذ الماء واسترح في الظل.",
+        "mild_tip": " يبدو الطقس مناسباً إلى حد ما للخروج.",
+        "advice_unavailable": "توقعات الساعات القادمة لغد غير متاحة، لذلك لا أستطيع تحديد أفضل وقت بثقة.",
+        "voice_call": "اتصال صوتي",
+        "voice_assistant_title": "مساعد أتموس الصوتي",
+        "voice_assistant_sub": "74 لغة · تحدث أو استمع للملخص",
+        "voice_listen": "استماع",
+        "voice_stop": "إيقاف",
+        "voice_hangup": "إنهاء",
+        "voice_mute": "كتم",
+        "voice_unmute": "تفعيل",
+        "voice_muted": "الميكروفون مكتوم",
+        "voice_replay": "إعادة",
+        "voice_listening": "أستمع...",
+        "voice_thinking": "أتحقق...",
+        "voice_speaking": "أتحدث...",
+        "voice_tap_speak": "اضغط للتحدث",
+        "voice_mic_blocked": "الميكروفون غير متاح",
+        "voice_greeting": "مرحباً! أنا أتموس، مساعد الطقس الصوتي. يمكنني إخبارك عن طقس {sehir} أو أي مدينة أخرى. تفضل، أنا أستمع.",
+        "voice_no_speech": "لم أسمعك، هل يمكنك الإعادة؟",
+        "voice_mic_error": "إذن الميكروفون مغلق. اسمح به في المتصفح أو استخدم التسجيل الصوتي بالأسفل.",
+        "voice_unsupported": "هذا المتصفح لا يدعم التعرف المباشر على الصوت. يمكنك التحدث باستخدام التسجيل الصوتي بالأسفل.",
+        "voice_fallback_title": "اسأل بالتسجيل الصوتي (بديل)",
+        "voice_fallback_help": "إذا لم يعمل الاتصال المباشر، اضغط على الميكروفون وتحدث وسيجيبك المساعد بصوت مسموع.",
+        "voice_city_not_found": "عذراً، لم أجد مدينة {sehir}. هل يمكنك إعادة اسم المدينة؟",
+        "voice_busy": "خدمة الذكاء الاصطناعي مشغولة الآن، سأقرأ لك ملخص الطقس المباشر.",
+    },
+    "Italiano": {
+        "source": "Fonte dei dati",
+        "updated": "Ultimo aggiornamento",
+        "favorite_add": "☆ Aggiungi ai preferiti",
+        "favorite_remove": "★ Rimuovi dai preferiti",
+        "saved_locations": "Preferiti e località recenti",
+        "choose_location": "Scegli una località",
+        "open_location": "Apri località",
+        "no_saved": "Nessuna località salvata.",
+        "compare": "Confronta città",
+        "compare_help": "Scegli fino a 3 località da confrontare.",
+        "rain_alert": "Allerta pioggia",
+        "snow_alert": "Allerta neve",
+        "now": "Adesso",
+        "location_unknown": "Nessuna località vicina trovata; il meteo è mostrato per le coordinate selezionate.",
+        "map": "Scegli una località sulla mappa",
+        "map_help": "Fai clic sulla mappa per vedere il meteo del punto.",
+        "temperature": "Temperatura",
+        "location": "Località",
+        "minimum": "Minima",
+        "maximum": "Massima",
+        "precipitation": "Precipitazioni (mm)",
+        "weather_code": "Codice meteo",
+        "error": "Errore",
+        "humidity": "Umidità",
+        "wind": "Vento",
+        "condition": "Condizione",
+        "no_alert": "Nessuna allerta significativa per pioggia o neve nelle prossime ore.",
+        "tomorrow_report": "Previsioni meteo per domani",
+        "tomorrow": "DOMANI",
+        "temperature_range": "Intervallo di temperatura",
+        "precipitation_chance": "Probabilità di precipitazioni",
+        "report_location_hint": "Il rapporto usa la località selezionata. Cerca un'altra città o scegline una sulla mappa per cambiarla.",
+        "report_delivery_hint": "Il rapporto è visibile quando l'app è aperta; non vengono inviate notifiche quando è chiusa.",
+        "best_hours": "Orario migliore per uscire",
+        "outdoor_advice": "Io uscirei tra le {hours}. Probabilità di pioggia circa {rain}%, vento fino a {wind} km/h. Dai comunque un'occhiata alle ultime previsioni prima di partire.",
+        "caution_advice": "Domani non sembra esserci una fascia molto favorevole; {hours} pare la più tranquilla. Pioggia circa {rain}%, vento fino a {wind} km/h. Tieni il programma flessibile e controlla le previsioni prima di uscire.",
+        "umbrella_tip": " Porterei un ombrello.",
+        "wind_tip": " Fai attenzione al vento nelle zone esposte.",
+        "cold_tip": " Vestiti a strati per stare al caldo.",
+        "heat_tip": " Porta dell'acqua e fai pause all'ombra.",
+        "mild_tip": " Il tempo sembra abbastanza adatto per stare all'aperto.",
+        "advice_unavailable": "Le previsioni orarie di domani non sono disponibili, quindi non posso indicare con affidabilità l'orario migliore.",
+        "voice_call": "Chiama",
+        "voice_assistant_title": "Assistente Vocale ATMOS",
+        "voice_assistant_sub": "74 lingue · Parla o ascolta",
+        "voice_listen": "Ascolta",
+        "voice_stop": "Ferma",
+        "voice_hangup": "Chiudi",
+        "voice_mute": "Muto",
+        "voice_unmute": "Attiva",
+        "voice_muted": "Microfono disattivato",
+        "voice_replay": "Ripeti",
+        "voice_listening": "In ascolto...",
+        "voice_thinking": "Controllo...",
+        "voice_speaking": "Parlo...",
+        "voice_tap_speak": "Tocca per parlare",
+        "voice_mic_blocked": "Microfono non disponibile",
+        "voice_greeting": "Ciao! Sono Atmos, il tuo assistente vocale meteo. Posso dirti il meteo di {sehir} oppure puoi chiedere un'altra città. Ti ascolto.",
+        "voice_no_speech": "Non ti ho sentito, puoi ripetere?",
+        "voice_mic_error": "Il microfono è bloccato. Consenti l'accesso o usa la registrazione vocale qui sotto.",
+        "voice_unsupported": "Questo browser non supporta il riconoscimento vocale in diretta. Usa la registrazione vocale qui sotto.",
+        "voice_fallback_title": "Chiedi con un messaggio vocale (alternativa)",
+        "voice_fallback_help": "Se la chiamata diretta non funziona, registra la domanda qui e l'assistente risponderà a voce.",
+        "voice_city_not_found": "Mi dispiace, non ho trovato {sehir}. Puoi ripetere il nome della città?",
+        "voice_busy": "Il servizio AI è occupato ora, ti leggo subito il riepilogo meteo.",
+    },
+}
+
+# --- YARDIMCI FONKSİYONLAR ---
+def _metin_normalize(metin: str) -> str:
+    tr_map = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
+    temiz = metin.strip().translate(tr_map).lower()
+    temiz = unicodedata.normalize("NFKD", temiz).encode("ascii", "ignore").decode("ascii")
+    return " ".join(temiz.split())
+
+def _konum_etiketi_olustur(item: dict) -> str:
+    parcalar = [item.get("name", "")]
+    for alan in ("admin1", "country"):
+        deger = item.get(alan)
+        if deger and deger not in parcalar:
+            parcalar.append(deger)
+    return ", ".join([p for p in parcalar if p])
+
+def _konum_anahtari(konum: dict) -> tuple:
+    return (
+        round(float(konum["latitude"]), 3),
+        round(float(konum["longitude"]), 3),
+    )
+
+def _konumu_listeye_ekle(konum: dict, liste: list, limit: int) -> list:
+    anahtar = _konum_anahtari(konum)
+    temiz_liste = [kayit for kayit in liste if _konum_anahtari(kayit) != anahtar]
+    temiz_liste.insert(0, dict(konum))
+    return temiz_liste[:limit]
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def _harita_konum_adini_bul(enlem: float, boylam: float, dil: str) -> dict:
+    global _NOMINATIM_LAST_REQUEST
+    url = "https://nominatim.openstreetmap.org/reverse"
+    try:
+        with _NOMINATIM_LOCK:
+            bekleme = 1.0 - (time.monotonic() - _NOMINATIM_LAST_REQUEST)
+            if bekleme > 0:
+                time.sleep(bekleme)
+            _NOMINATIM_LAST_REQUEST = time.monotonic()
+            yanit = requests.get(
+                url,
+                params={
+                    "format": "jsonv2",
+                    "lat": enlem,
+                    "lon": boylam,
+                    "zoom": 10,
+                    "addressdetails": 1,
+                },
+                headers={
+                    "User-Agent": "ATMOS-AI-weather-app/1.0",
+                    "Accept-Language": dil,
+                },
+                timeout=8,
+            )
+        yanit.raise_for_status()
+        address = yanit.json().get("address", {})
+    except (requests.RequestException, ValueError):
+        return {}
+
+    yerlesim = next((
+        address.get(key)
+        for key in ("city", "town", "village", "municipality", "suburb", "county", "state")
+        if address.get(key)
+    ), None)
+    if not yerlesim:
+        return {}
+
+    bolge = address.get("state") or address.get("county")
+    ulke = address.get("country")
+    etiket = ", ".join(dict.fromkeys(value for value in (yerlesim, bolge, ulke) if value))
+    return {
+        "name": yerlesim,
+        "etiket": etiket,
+        "country_code": (address.get("country_code") or "").upper(),
+    }
+
+_BASLANGIC_KONUM_ONERILERI = [
+    ("Adana", "Adana", "Türkiye", "TR", 36.9914, 35.3308),
+    ("Artvin", "Artvin", "Türkiye", "TR", 41.1828, 41.8183),
+    ("Ankara", "Ankara", "Türkiye", "TR", 39.9334, 32.8597),
+    ("Antalya", "Antalya", "Türkiye", "TR", 36.8969, 30.7133),
+    ("Avrupa", "Temsili merkez", "Avrupa", "", 50.0755, 14.4378),
+    ("Azerbaycan", "Bakü", "Azerbaycan", "AZ", 40.4093, 49.8671),
+    ("Almanya", "Berlin", "Almanya", "DE", 52.52, 13.405),
+    ("Avustralya", "Canberra", "Avustralya", "AU", -35.2809, 149.13),
+    ("Berlin", "Berlin", "Almanya", "DE", 52.52, 13.405),
+    ("Bursa", "Bursa", "Türkiye", "TR", 40.1885, 29.061),
+    ("Diyarbakır", "Diyarbakır", "Türkiye", "TR", 37.9144, 40.2306),
+    ("Edirne", "Edirne", "Türkiye", "TR", 41.6771, 26.5557),
+    ("Erzurum", "Erzurum", "Türkiye", "TR", 39.9055, 41.2658),
+    ("Gaziantep", "Gaziantep", "Türkiye", "TR", 37.0662, 37.3833),
+    ("İstanbul", "İstanbul", "Türkiye", "TR", 41.0082, 28.9784),
+    ("İzmir", "İzmir", "Türkiye", "TR", 38.4237, 27.1428),
+    ("Kiruna", "Norrbotten", "İsveç", "SE", 67.8558, 20.2253),
+    ("Konya", "Konya", "Türkiye", "TR", 37.8746, 32.4932),
+    ("Moskova", "Moskova", "Rusya", "RU", 55.7558, 37.6173),
+    ("Norveç", "Oslo", "Norveç", "NO", 59.9139, 10.7522),
+    ("Oslo", "Oslo", "Norveç", "NO", 59.9139, 10.7522),
+    ("Paris", "Île-de-France", "Fransa", "FR", 48.8566, 2.3522),
+    ("Rovaniemi", "Lapland", "Finlandiya", "FI", 66.5039, 25.7294),
+    ("Stockholm", "Stockholm", "İsveç", "SE", 59.3293, 18.0686),
+    ("Tokyo", "Tokyo", "Japonya", "JP", 35.6762, 139.6503),
+    ("Van", "Van", "Türkiye", "TR", 38.4891, 43.4089),
+]
+
+def _yerel_konum_onerileri(sorgu: str) -> list:
+    norm = _metin_normalize(sorgu)
+    oneriler = []
+    for ad, bolge, ulke, ulke_kodu, enlem, boylam in _BASLANGIC_KONUM_ONERILERI:
+        if not _metin_normalize(ad).startswith(norm):
+            continue
+        oneriler.append({
+            "name": ad,
+            "admin1": bolge,
+            "country": ulke,
+            "country_code": ulke_kodu,
+            "latitude": enlem,
+            "longitude": boylam,
+            "elevation": 0,
+            "etiket": f"{ad} ({bolge})" if ad != bolge else f"{ad}, {ulke}",
+            "population": 0,
+        })
+    return oneriler
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _konum_onerileri(sorgu: str, api_dil: str = "tr") -> list:
+    sorgu = (sorgu or "").strip()
+    if not sorgu:
+        return []
+
+    oneriler = _yerel_konum_onerileri(sorgu)
+    if len(sorgu) >= 2:
+        url = (
+            "https://geocoding-api.open-meteo.com/v1/search"
+            f"?name={urllib.parse.quote(sorgu)}&count=12&language={api_dil}&format=json"
+        )
+        try:
+            cevap = requests.get(url, timeout=6)
+            cevap.raise_for_status()
+            for item in (cevap.json().get("results") or []):
+                item["etiket"] = _konum_etiketi_olustur(item)
+                oneriler.append(item)
+        except requests.RequestException:
+            pass
+
+    gorulen = set()
+    benzersiz = []
+    for item in oneriler:
+        anahtar = (
+            round(float(item.get("latitude", 0.0)), 3),
+            round(float(item.get("longitude", 0.0)), 3),
+        )
+        if anahtar in gorulen:
+            continue
+        gorulen.add(anahtar)
+        benzersiz.append(item)
+
+    norm = _metin_normalize(sorgu)
+    return sorted(
+        benzersiz,
+        key=lambda item: (
+            not _metin_normalize(item.get("name", "")).startswith(norm),
+            -(item.get("population") or 0),
+        ),
+    )[:8]
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _strict_konum_bul(sehir: str, api_dil: str = "tr") -> list:
+    if not sehir or not sehir.strip():
+        return []
+
+    norm = _metin_normalize(sehir)
+    diller_to_check = list(dict.fromkeys([api_dil, "tr", "en"]))
+    toplanan = []
+    gorulen = set()
+
+    for dil_kodu in diller_to_check:
+        url = (
+            f"https://geocoding-api.open-meteo.com/v1/search"
+            f"?name={urllib.parse.quote(sehir.strip())}&count=25&language={dil_kodu}&format=json"
+        )
+        try:
+            cevap = requests.get(url, timeout=6).json()
+        except Exception:
+            continue
+
+        for item in (cevap.get("results") or []):
+            ad_norm = _metin_normalize(item.get("name", ""))
+            admin1_norm = _metin_normalize(item.get("admin1", ""))
+            if ad_norm == norm or admin1_norm == norm:
+                anahtar = (
+                    round(float(item.get("latitude", 0.0)), 2),
+                    round(float(item.get("longitude", 0.0)), 2),
+                    _metin_normalize(item.get("country", "")),
+                )
+                if anahtar not in gorulen:
+                    gorulen.add(anahtar)
+                    kopya = dict(item)
+                    kopya["etiket"] = _konum_etiketi_olustur(item)
+                    toplanan.append(kopya)
+
+    return sorted(toplanan, key=lambda x: -(x.get("population") or 0))
+
+def _derece_to_yon(derece: float) -> str:
+    yonler = ["K", "KD", "D", "GD", "G", "GB", "B", "KB"]
+    return f"{derece}° {yonler[round(derece / 45) % 8]}"
+
+def _wmo_to_tema(code: int, bulut: float = 0, yagis: float = 0, sicaklik: float = None, kar_yagisi: float = 0) -> str:
+    try:
+        code = int(code or 0)
+    except (TypeError, ValueError):
+        code = 0
+    try:
+        bulut = float(bulut or 0)
+    except (TypeError, ValueError):
+        bulut = 0
+    try:
+        yagis = float(yagis or 0)
+    except (TypeError, ValueError):
+        yagis = 0
+    try:
+        kar_yagisi = float(kar_yagisi or 0)
+    except (TypeError, ValueError):
+        kar_yagisi = 0
+    try:
+        sicaklik = float(sicaklik) if sicaklik is not None else None
+    except (TypeError, ValueError):
+        sicaklik = None
+    # Kar kodları: hafif, orta, yoğun ve sağanak kar
+    if code in {71, 73, 75, 77, 85, 86}:
+        return "snow"
+    # Olculen kar yagisi varsa kar temasini kullan
+    if kar_yagisi > 0:
+        return "snow"
+    # Yağmur, çiseleme, sağanak ve fırtına kodları
+    if code in {51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99}:
+        if sicaklik is not None and sicaklik <= 1:
+            return "snow"
+        return "rain"
+    # Olculen yagis varsa yagmur temasini kullan
+    if yagis > 0:
+        if sicaklik is not None and sicaklik <= 1:
+            return "snow"
+        return "rain"
+    # Sis ve bulut kodları
+    if code in {1, 2, 3, 45, 48} or bulut >= 35:
+        return "cloud"
+    return "sun"
+
+def _gunduz_gece_temasi(tema: str, is_day: bool) -> str:
+    return "night" if tema == "sun" and not is_day else tema
+
+def _saatlik_uyarilar(saatlik_liste: list, aktif_tema: str = "") -> dict:
+    yagmur_kodlari = {51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99}
+    kar_kodlari = {71, 73, 75, 77, 85, 86}
+    return {
+        "rain_now": aktif_tema == "rain",
+        "snow_now": aktif_tema == "snow",
+        "rain": [
+            item["saat"] for item in saatlik_liste[:12]
+            if item["weather_code"] in yagmur_kodlari and (item["yagis"] or 0) >= 50
+        ],
+        "snow": [
+            item["saat"] for item in saatlik_liste[:12]
+            if item["weather_code"] in kar_kodlari or (item["kar_yagisi"] or 0) > 0
+        ],
+    }
+
+def _en_iyi_disari_penceresi(yarin_saatlik: list) -> dict:
+    gunduz = []
+    for item in yarin_saatlik:
+        try:
+            saat = datetime.strptime(item["saat"], "%H:%M").hour
+        except (KeyError, TypeError, ValueError):
+            continue
+        if 8 <= saat < 20:
+            gunduz.append(item)
+
+    en_iyi = None
+    for baslangic in range(max(0, len(gunduz) - 2)):
+        pencere = gunduz[baslangic:baslangic + 3]
+        if len(pencere) != 3:
+            continue
+        saatler = [datetime.strptime(item["saat"], "%H:%M") for item in pencere]
+        if any((sonra - once).total_seconds() != 3600 for once, sonra in zip(saatler, saatler[1:])):
+            continue
+
+        puanlar = []
+        for item in pencere:
+            yagis = float(item.get("yagis", 0) or 0)
+            ruzgar = float(item.get("ruzgar", 0) or 0)
+            hissedilen = float(item.get("hissedilen", 0) or 0)
+            puan = 4 if yagis <= 10 else 3 if yagis <= 25 else 1 if yagis <= 40 else -1 if yagis <= 60 else -4
+            puan += 2 if ruzgar <= 15 else 1 if ruzgar <= 25 else -1 if ruzgar <= 35 else -3
+            puan += 2 if 12 <= hissedilen <= 25 else 1 if 7 <= hissedilen < 12 or 25 < hissedilen <= 30 else -2 if hissedilen <= 0 or hissedilen > 35 else 0
+            if item.get("tema") == "snow":
+                puan -= 3
+            elif item.get("tema") == "rain":
+                puan -= 2
+            puanlar.append(puan)
+
+        ortalama_puan = sum(puanlar) / len(puanlar)
+        if en_iyi is None or ortalama_puan > en_iyi["puan"]:
+            en_iyi = {
+                "baslangic": pencere[0]["saat"],
+                "bitis": pencere[-1]["saat"],
+                "yagis": round(sum(float(item.get("yagis", 0) or 0) for item in pencere) / len(pencere)),
+                "ruzgar": round(max(float(item.get("ruzgar", 0) or 0) for item in pencere)),
+                "hissedilen": round(sum(float(item.get("hissedilen", 0) or 0) for item in pencere) / len(pencere)),
+                "puan": ortalama_puan,
+            }
+
+    if en_iyi is not None:
+        en_iyi["uygun"] = en_iyi["puan"] > 0
+    return en_iyi
+
+def _tema_etiket_dil(tema: str, dil_paketi: dict) -> str:
+    return dil_paketi["durum_detay"].get(tema, dil_paketi["durum"].get(tema, "Açık"))
+
+def _tema_ikon_svg(tema: str, boyut: int = 32) -> str:
+    renkler = {"sun": "#d97706", "cloud": "#475569", "rain": "#38bdf8", "snow": "#0284c7"}
+    c = renkler.get(tema, "#d97706")
+    if tema == "sun":
+        return f'<svg width="{boyut}" height="{boyut}" viewBox="0 0 48 48" fill="none"><circle cx="24" cy="24" r="9" fill="{c}"/><g stroke="{c}" stroke-width="3.2" stroke-linecap="round"><path d="M24 4v6M24 38v6M4 24h6M38 24h6M9.9 9.9l4.2 4.2M33.9 33.9l4.2 4.2M9.9 38.1l4.2-4.2M33.9 14.1l4.2-4.2"/></g></svg>'
+    if tema == "night":
+        return f'<svg width="{boyut}" height="{boyut}" viewBox="0 0 48 48" fill="none"><path d="M36.2 29.5A16.2 16.2 0 0 1 18.5 11.8 17.5 17.5 0 1 0 36.2 29.5Z" fill="#fbbf24"/></svg>'
+    if tema == "cloud":
+        return f'<svg width="{boyut}" height="{boyut}" viewBox="0 0 48 48" fill="none"><path d="M14 36h22a8 8 0 0 0 0-16 11 11 0 0 0-21-2A9 9 0 0 0 14 36z" fill="{c}"/></svg>'
+    if tema == "rain":
+        return f'<svg width="{boyut}" height="{boyut}" viewBox="0 0 48 48" fill="none"><path d="M14 30h22a8 8 0 0 0 0-16 11 11 0 0 0-21-2A9 9 0 0 0 14 30z" fill="{c}"/><g stroke="{c}" stroke-width="3" stroke-linecap="round"><path d="M18 36l-2 6M26 36l-2 6M34 36l-2 6"/></g></svg>'
+    return f'<svg width="{boyut}" height="{boyut}" viewBox="0 0 48 48" fill="none"><path d="M14 30h22a8 8 0 0 0 0-16 11 11 0 0 0-21-2A9 9 0 0 0 14 30z" fill="{c}"/><g fill="{c}"><circle cx="18" cy="38" r="2.5"/><circle cx="26" cy="41" r="2.5"/><circle cx="34" cy="38" r="2.5"/></g></svg>'
+
+def _met_norway_verisi(enlem: float, boylam: float) -> dict:
+    url = f"https://api.met.no/weatherapi/locationforecast/2.0/compact?lat={enlem}&lon={boylam}"
+    try:
+        yanit = requests.get(
+            url,
+            headers={"User-Agent": "ATMOS-AI/1.0"},
+            timeout=8
+        )
+        yanit.raise_for_status()
+        veri = yanit.json()
+        zamanlar = veri.get("properties", {}).get("timeseries", [])
+        if not zamanlar:
+            return {"kaynak": "MET Norway", "durum": "Veri yok"}
+
+        anlik = zamanlar[0].get("data", {}).get("instant", {}).get("details", {})
+        sonraki = zamanlar[0].get("data", {}).get("next_1_hours", {})
+        sembol = sonraki.get("summary", {}).get("symbol_code", "")
+        return {
+            "kaynak": "MET Norway",
+            "durum": "Resmi Norveç hava tahmini",
+            "sicaklik": anlik.get("air_temperature"),
+            "nem": anlik.get("relative_humidity"),
+            "ruzgar": anlik.get("wind_speed"),
+            "sembol": sembol
+        }
+    except Exception as exc:
+        return {
+            "kaynak": "MET Norway",
+            "durum": f"Baglanti hatasi: {exc}"
+        }
+
+def _global_ecmwf_carpraz_kontrol(enlem: float, boylam: float) -> dict:
+    url = (
+        "https://api.open-meteo.com/v1/forecast"
+        f"?latitude={enlem}&longitude={boylam}"
+        "&current=temperature_2m,apparent_temperature,precipitation,weather_code,cloud_cover,"
+        "wind_speed_10m&models=ecmwf_ifs025&timezone=auto"
+    )
+    try:
+        yanit = requests.get(url, timeout=8)
+        yanit.raise_for_status()
+        cur = yanit.json().get("current", {})
+        if not cur:
+            return {"kaynak": "ECMWF IFS", "durum": "Veri yok"}
+        return {
+            "kaynak": "ECMWF IFS",
+            "durum": "Global model tahmini",
+            "sicaklik": cur.get("temperature_2m"),
+            "hissedilen": cur.get("apparent_temperature"),
+            "yagis": cur.get("precipitation"),
+            "weather_code": cur.get("weather_code"),
+            "bulut": cur.get("cloud_cover"),
+            "ruzgar": cur.get("wind_speed_10m")
+        }
+    except Exception as exc:
+        return {
+            "kaynak": "ECMWF IFS",
+            "durum": f"Baglanti hatasi: {exc}"
+        }
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _paralel_veri_cek_koordinat(enlem: float, boylam: float, tam_ad: str, rakim: float, dil_adi: str, country_code: str = ""):
+    dp = _dil_paketi_getir(dil_adi)
+
+    forecast_url = (
+        f"https://api.open-meteo.com/v1/forecast?latitude={enlem}&longitude={boylam}"
+        "&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,snowfall,weather_code,cloud_cover,pressure_msl,visibility,wind_speed_10m,wind_direction_10m,is_day"
+        "&hourly=temperature_2m,apparent_temperature,precipitation_probability,wind_speed_10m,wind_speed_80m,weather_code,cloud_cover,precipitation,snowfall,is_day"
+        "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum,precipitation_probability_max,wind_speed_10m_max"
+        "&forecast_days=7&timezone=auto"
+    )
+    air_url = (
+        f"https://air-quality-api.open-meteo.com/v1/air-quality?latitude={enlem}&longitude={boylam}"
+        "&current=pm10,pm2_5,uv_index"
+    )
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        f_weather = executor.submit(requests.get, forecast_url, timeout=6)
+        f_air = executor.submit(requests.get, air_url, timeout=6)
+        f_ecmwf = executor.submit(_global_ecmwf_carpraz_kontrol, enlem, boylam)
+        f_met = executor.submit(_met_norway_verisi, enlem, boylam) if country_code == "NO" else None
+        veri = f_weather.result().json()
+        hava_veri = f_air.result().json().get("current", {})
+        ecmwf_veri = f_ecmwf.result()
+        met_veri = f_met.result() if f_met is not None else None
+
+    cur = veri["current"]
+    saatlik = veri["hourly"]
+    gunluk = veri["daily"]
+
+    sehir_yerel_saat = cur["time"][:13] + ":00"
+    baslangic = next((idx for idx, t in enumerate(saatlik["time"]) if t >= sehir_yerel_saat), 0)
+
+    saatlik_liste = []
+    saatlik_metin = []
+    for i in range(baslangic, min(baslangic + 18, len(saatlik["time"]))):
+        saat = saatlik["time"][i].split("T")[1]
+        sic = round(saatlik["temperature_2m"][i])
+        his = round(saatlik["apparent_temperature"][i])
+        ruz = round(saatlik["wind_speed_10m"][i])
+        yag = saatlik["precipitation_probability"][i]
+        yag_mm = saatlik.get("precipitation", [0] * len(saatlik["time"]))[i]
+        kar_cm = saatlik.get("snowfall", [0] * len(saatlik["time"]))[i]
+        bul_s = saatlik.get("cloud_cover", [0] * len(saatlik["time"]))[i]
+        kod = saatlik["weather_code"][i]
+        saatlik_tema = _gunduz_gece_temasi(
+            _wmo_to_tema(kod, bul_s, yag_mm, sic, kar_cm),
+            bool(saatlik.get("is_day", [1] * len(saatlik["time"]))[i])
+        )
+        saatlik_liste.append({
+            "saat": saat,
+            "sicaklik": sic,
+            "hissedilen": his,
+            "ruzgar": ruz,
+            "yagis": yag,
+            "yagis_mm": yag_mm,
+            "kar_yagisi": kar_cm,
+            "weather_code": kod,
+            "tema": saatlik_tema
+        })
+        saatlik_metin.append(f"{saat}: {sic}°C (Feels {his}°C), Precip {yag}%, Wind {ruz} km/h")
+
+    yarin_tarihi = (
+        datetime.strptime(cur["time"][:10], "%Y-%m-%d") + timedelta(days=1)
+    ).strftime("%Y-%m-%d")
+    yarin_saatlik = []
+    for i, zaman in enumerate(saatlik["time"]):
+        if zaman[:10] != yarin_tarihi:
+            continue
+        sic = round(saatlik["temperature_2m"][i])
+        his = round(saatlik["apparent_temperature"][i])
+        ruz = round(saatlik["wind_speed_10m"][i])
+        yag = saatlik["precipitation_probability"][i]
+        yag_mm = saatlik.get("precipitation", [0] * len(saatlik["time"]))[i]
+        kar_cm = saatlik.get("snowfall", [0] * len(saatlik["time"]))[i]
+        bulut = saatlik.get("cloud_cover", [0] * len(saatlik["time"]))[i]
+        kod = saatlik["weather_code"][i]
+        saatlik_tema = _gunduz_gece_temasi(
+            _wmo_to_tema(kod, bulut, yag_mm, sic, kar_cm),
+            bool(saatlik.get("is_day", [1] * len(saatlik["time"]))[i])
+        )
+        yarin_saatlik.append({
+            "saat": zaman.split("T")[1],
+            "sicaklik": sic,
+            "hissedilen": his,
+            "ruzgar": ruz,
+            "yagis": yag,
+            "yagis_mm": yag_mm,
+            "kar_yagisi": kar_cm,
+            "weather_code": kod,
+            "tema": saatlik_tema,
+        })
+
+    gun_isimleri = dp["gunler"]
+    gunluk_liste = []
+    gunluk_metin = []
+    for i in range(len(gunluk["time"])):
+        dt_obj = datetime.strptime(gunluk["time"][i], "%Y-%m-%d")
+        gun_ad = dp["bugun"] if i == 0 else gun_isimleri[dt_obj.weekday()]
+        tarih_kisa = dt_obj.strftime("%d.%m")
+        t_min = round(gunluk["temperature_2m_min"][i])
+        t_max = round(gunluk["temperature_2m_max"][i])
+        yag_max = gunluk["precipitation_probability_max"][i]
+        yag_mm = gunluk.get("precipitation_sum", [0] * len(gunluk["time"]))[i]
+        kar_cm = gunluk.get("snowfall_sum", [0] * len(gunluk["time"]))[i]
+        ruz_max = round(gunluk["wind_speed_10m_max"][i])
+        g_tema = _wmo_to_tema(
+            gunluk["weather_code"][i],
+            0,
+            yag_mm,
+            t_max,
+            kar_cm
+        )
+        gunluk_liste.append({
+            "gun": gun_ad,
+            "tarih": tarih_kisa,
+            "min": t_min,
+            "max": t_max,
+            "yagis": yag_max,
+            "ruzgar": ruz_max,
+            "tema": g_tema,
+            "durum": _tema_etiket_dil(g_tema, dp)
+        })
+        gunluk_metin.append(f"{gunluk['time'][i]} ({gun_ad}): Min {t_min}°C / Max {t_max}°C, Precip {yag_max}%, Wind {ruz_max} km/h")
+
+    tema = _wmo_to_tema(
+        cur.get("weather_code", 0),
+        cur.get("cloud_cover", 0),
+        cur.get("precipitation", 0),
+        cur.get("temperature_2m"),
+        cur.get("snowfall", 0)
+    )
+    metin_rapor = (
+        "DATA SOURCE: Open-Meteo model forecast and ECMWF global cross-check; values are not 100% verified observations\n"
+        f"LOCATION: {tam_ad} (Local Time: {cur['time'].split('T')[1]}, Elevation: {rakim}m)\n"
+        f"CURRENT: Temp {cur['temperature_2m']}°C, Feels Like {cur['apparent_temperature']}°C, Humidity {cur['relative_humidity_2m']}%, "
+        f"Pressure {cur['pressure_msl']} hPa, Wind {cur['wind_speed_10m']} km/h ({_derece_to_yon(cur['wind_direction_10m'])}), "
+        f"PM2.5: {hava_veri.get('pm2_5', 'N/A')} µg/m³, UV: {hava_veri.get('uv_index', 'N/A')}\n"
+        + f"GLOBAL CROSS-CHECK: {ecmwf_veri}\n"
+        + (f"OFFICIAL CROSS-CHECK: {met_veri}\n" if met_veri else "")
+        + "HOURLY:\n"
+        + "\n".join(saatlik_metin[:12])
+        + "\n7-DAY:\n"
+        + "\n".join(gunluk_metin)
+    )
+
+    return {
+        "tam_ad": tam_ad,
+        "yerel_saat": cur["time"].split("T")[1],
+        "enlem": enlem,
+        "boylam": boylam,
+        "rakim": rakim,
+        "sicaklik": round(cur["temperature_2m"]),
+        "hissedilen": round(cur["apparent_temperature"]),
+        "nem": cur["relative_humidity_2m"],
+        "ruzgar": round(cur["wind_speed_10m"]),
+        "ruzgar_yon": _derece_to_yon(cur["wind_direction_10m"]),
+        "basinc": round(cur["pressure_msl"]),
+        "pm25": hava_veri.get("pm2_5", "N/A"),
+        "uv": hava_veri.get("uv_index", "N/A"),
+        "hi": gunluk_liste[0]["max"],
+        "lo": gunluk_liste[0]["min"],
+        "tema": tema,
+        "is_day": bool(cur.get("is_day", 1)),
+        "saatlik": saatlik_liste,
+        "yarin_saatlik": yarin_saatlik,
+        "gunluk": gunluk_liste,
+        "metin_rapor": metin_rapor,
+        "met_veri": met_veri,
+        "ecmwf_veri": ecmwf_veri,
+        "veri_kaynagi": "Open-Meteo forecast + ECMWF IFS" + (
+            " + MET Norway" if met_veri and met_veri.get("sicaklik") is not None else ""
+        ),
+        "guncelleme_zamani": datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z"),
+        "dil_adi": dil_adi
+    }
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _karsilastirma_verisi(konumlar: tuple) -> list:
+    def veri_cek(konum):
+        etiket, enlem, boylam = konum
+        url = (
+            "https://api.open-meteo.com/v1/forecast"
+            f"?latitude={enlem}&longitude={boylam}"
+            "&current=temperature_2m,relative_humidity_2m,precipitation,weather_code,wind_speed_10m"
+            "&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto"
+        )
+        try:
+            yanit = requests.get(url, timeout=8)
+            yanit.raise_for_status()
+            veri = yanit.json()
+            cur = veri["current"]
+            return {
+                "location": etiket,
+                "temperature": cur["temperature_2m"],
+                "minimum": veri["daily"]["temperature_2m_min"][0],
+                "maximum": veri["daily"]["temperature_2m_max"][0],
+                "humidity": cur["relative_humidity_2m"],
+                "wind": cur["wind_speed_10m"],
+                "precipitation": cur["precipitation"],
+                "weather_code": cur["weather_code"],
+            }
+        except (requests.RequestException, KeyError, IndexError, ValueError) as exc:
+            return {"location": etiket, "error": str(exc)}
+
+    with ThreadPoolExecutor(max_workers=min(len(konumlar), 3)) as executor:
+        return list(executor.map(veri_cek, konumlar))
+
+def _gercekci_bulut_data_uri(koyu: bool = False) -> str:
+    ust = "#64748b" if koyu else "#ffffff"
+    orta = "#334155" if koyu else "#e2e8f0"
+    alt = "#1e293b" if koyu else "#94a3b8"
+    svg_raw = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 320">'
+        f'<defs>'
+        f'<filter id="f" x="-25%" y="-25%" width="150%" height="150%">'
+        f'<feTurbulence type="fractalNoise" baseFrequency="0.012" numOctaves="5" seed="9" result="n"/>'
+        f'<feDisplacementMap in="SourceGraphic" in2="n" scale="88" xChannelSelector="R" yChannelSelector="G" result="d"/>'
+        f'<feGaussianBlur in="displaced" stdDeviation="5"/>'
+        f'</filter>'
+        f'<linearGradient id="g" x1="0%" y1="0%" x2="0%" y2="100%">'
+        f'<stop offset="0%" stop-color="{ust}" stop-opacity="0.98"/>'
+        f'<stop offset="55%" stop-color="{orta}" stop-opacity="0.88"/>'
+        f'<stop offset="100%" stop-color="{alt}" stop-opacity="0.72"/>'
+        f'</linearGradient>'
+        f'</defs>'
+        f'<g filter="url(#f)" fill="url(#g)">'
+        f'<ellipse cx="250" cy="185" rx="145" ry="60"/>'
+        f'<ellipse cx="395" cy="148" rx="170" ry="82"/>'
+        f'<ellipse cx="545" cy="175" rx="145" ry="66"/>'
+        f'<ellipse cx="330" cy="205" rx="195" ry="48"/>'
+        f'<ellipse cx="480" cy="200" rx="175" ry="46"/>'
+        f'</g></svg>'
+    )
+    return "data:image/svg+xml," + urllib.parse.quote(svg_raw)
+
+def _gercekci_kar_kristali_data_uri() -> str:
+    svg_raw = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+        '<g stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" fill="none">'
+        '<line x1="32" y1="4" x2="32" y2="60"/>'
+        '<line x1="7.8" y1="18" x2="56.2" y2="46"/>'
+        '<line x1="56.2" y1="18" x2="7.8" y2="46"/>'
+        '<polyline points="25,12 32,19 39,12"/>'
+        '<polyline points="25,52 32,45 39,52"/>'
+        '<polyline points="12,27 21,25 18,16"/>'
+        '<polyline points="46,48 43,39 52,37"/>'
+        '<polyline points="46,16 43,25 52,27"/>'
+        '<polyline points="12,37 21,39 18,48"/>'
+        '</g>'
+        '<circle cx="32" cy="32" r="3" fill="#ffffff"/>'
+        '</svg>'
+    )
+    return "data:image/svg+xml," + urllib.parse.quote(svg_raw)
+
+def _editorial_atmosfer_uygula(tema: str, rtl: bool = False, is_day: bool = True):
+    paletler = {
+        "sun": {
+            "bg": "radial-gradient(circle at 88% 8%, rgba(255, 253, 232, 0.98) 0%, rgba(255, 230, 148, 0.78) 20%, transparent 48%), linear-gradient(168deg, #fff8e6 0%, #ffda85 55%, #ffb347 100%)",
+            "ink": "#291d12",
+            "muted": "rgba(41, 29, 18, 0.74)",
+            "card": "rgba(255, 255, 255, 0.68)",
+            "input_bg": "rgba(255, 255, 255, 0.92)",
+            "line": "rgba(41, 29, 18, 0.14)",
+            "pri": "#291d12",
+            "pri_ink": "#ffffff",
+            "badge_hi": "#c2410c",
+            "badge_lo": "#0369a1"
+        },
+        "cloud": {
+            "bg": "linear-gradient(170deg, #b8cce0 0%, #8ea8c3 48%, #67829e 100%)",
+            "ink": "#0f172a",
+            "muted": "rgba(15, 23, 42, 0.78)",
+            "card": "rgba(255, 255, 255, 0.72)",
+            "input_bg": "rgba(255, 255, 255, 0.92)",
+            "line": "rgba(15, 23, 42, 0.14)",
+            "pri": "#0f172a",
+            "pri_ink": "#ffffff",
+            "badge_hi": "#b91c1c",
+            "badge_lo": "#1d4ed8"
+        },
+        "rain": {
+            "bg": "radial-gradient(ellipse 80% 40% at 50% 0%, rgba(56, 189, 248, 0.24), transparent 70%), linear-gradient(168deg, #2b4054 0%, #15212d 58%, #0a1018 100%)",
+            "ink": "#f8fafc",
+            "muted": "rgba(248, 250, 252, 0.76)",
+            "card": "rgba(15, 23, 42, 0.68)",
+            "input_bg": "rgba(15, 23, 42, 0.88)",
+            "line": "rgba(255, 255, 255, 0.18)",
+            "pri": "#38bdf8",
+            "pri_ink": "#090d16",
+            "badge_hi": "#fbbf24",
+            "badge_lo": "#7dd3fc"
+        },
+        "snow": {
+            "bg": "radial-gradient(ellipse 75% 40% at 50% 0%, rgba(255, 255, 255, 0.98), transparent 70%), linear-gradient(168deg, #dce8f5 0%, #b5cde3 58%, #8eaec9 100%)",
+            "ink": "#0f2336",
+            "muted": "rgba(15, 35, 54, 0.74)",
+            "card": "rgba(255, 255, 255, 0.76)",
+            "input_bg": "rgba(255, 255, 255, 0.94)",
+            "line": "rgba(15, 35, 54, 0.14)",
+            "pri": "#0f2336",
+            "pri_ink": "#ffffff",
+            "badge_hi": "#b91c1c",
+            "badge_lo": "#0369a1"
+        },
+        "night": {
+            "bg": "radial-gradient(ellipse 70% 45% at 82% 0%, rgba(71, 85, 105, 0.46), transparent 68%), linear-gradient(168deg, #17243b 0%, #101a2d 58%, #090f1d 100%)",
+            "ink": "#f1f5f9",
+            "muted": "rgba(226, 232, 240, 0.78)",
+            "card": "rgba(30, 41, 59, 0.82)",
+            "input_bg": "rgba(15, 23, 42, 0.92)",
+            "line": "rgba(226, 232, 240, 0.2)",
+            "pri": "#fbbf24",
+            "pri_ink": "#172033",
+            "badge_hi": "#fbbf24",
+            "badge_lo": "#7dd3fc"
+        }
+    }
+    p = paletler["night"] if not is_day else paletler.get(tema, paletler["sun"])
+    cloud_uri = _gercekci_bulut_data_uri(koyu=(tema == "rain" or not is_day))
+    snow_uri = _gercekci_kar_kristali_data_uri()
+    cloud_opacity = "0.48" if not is_day else ("0.55" if tema == "rain" else "0.94")
+    select_arrow_filter = "brightness(0) invert(1)" if tema == "rain" or not is_day else "none"
+    dir_val = "rtl" if rtl else "ltr"
+
+    bulut_divleri = (
+        '<div class="real-cloud rc-1"></div>'
+        '<div class="real-cloud rc-2"></div>'
+        '<div class="real-cloud rc-3"></div>'
+        '<div class="real-cloud rc-4"></div>'
+    )
+
+    if tema == "rain":
+        yagmur = "".join([
+            f'<div class="ed-drop" style="left:{random.randint(0, 100)}vw; animation-duration:{random.uniform(0.45, 0.9):.2f}s; animation-delay:-{random.uniform(0, 2):.2f}s;"></div>'
+            for _ in range(75)
+        ])
+        fx_html = f'<div class="ed-lightning"></div>{bulut_divleri}<div class="ed-wind-line w1"></div><div class="ed-wind-line w2"></div>{yagmur}'
+    elif tema == "snow":
+        kar_kristalleri = "".join([
+            f'<div class="real-snowflake" style="left:{random.randint(0, 100)}vw; width:{random.randint(14, 26)}px; height:{random.randint(14, 26)}px; opacity:{random.uniform(0.65, 0.98):.2f}; animation-duration:{random.uniform(5.5, 11.5):.2f}s; animation-delay:-{random.uniform(0, 10):.2f}s;"></div>'
+            for _ in range(55)
+        ])
+        fx_html = f'{bulut_divleri}<div class="ed-wind-line w1"></div>{kar_kristalleri}'
+    elif tema == "cloud":
+        fx_html = f'{bulut_divleri}<div class="ed-wind-line w1"></div><div class="ed-wind-line w2"></div><div class="ed-wind-line w3"></div>'
+    elif not is_day:
+        yildizlar = "".join([
+            f'<span class="ed-night-star" style="left:{random.randint(2, 98)}vw;top:{random.randint(3, 92)}vh;animation-delay:-{random.uniform(0, 3):.1f}s;"></span>'
+            for _ in range(45)
+        ])
+        fx_html = f'<div class="ed-night-moon">{_tema_ikon_svg("night", 112)}</div><div class="ed-night-stars">{yildizlar}</div>'
+    else:
+        fx_html = (
+            '<div class="ed-sun-core"></div>'
+            '<div class="ed-sun-beams"></div>'
+            '<div class="ed-sun-flare f1"></div>'
+            '<div class="ed-sun-flare f2"></div>'
+            '<div class="ed-wind-line w-gold w1"></div>'
+            '<div class="ed-wind-line w-gold w2"></div>'
+        )
+
+    st.markdown(f"""<style>
+@import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@500;600;700;800&family=Open+Sans:wght@400;600&display=swap');
+html, body, [class*="css"] {{ font-family: 'Open Sans', system-ui, sans-serif; direction: {dir_val}; }}
+
+.stApp,
+[data-testid="stAppViewContainer"],
+[data-testid="stAppViewContainer"] > div,
+section.main {{
+    background: {p['bg']} !important;
+    color: {p['ink']} !important;
+    transition: background 0.8s ease, color 0.8s ease;
+    overflow-x: hidden;
+}}
+
+.block-container {{
+    background: transparent !important;
+    position: relative !important;
+    z-index: 0 !important;
+    isolation: isolate;
+}}
+[data-testid="stVerticalBlock"] {{
+    background: transparent !important;
+    position: relative !important;
+}}
+
+header[data-testid="stHeader"] {{ background: transparent !important; z-index: 20 !important; }}
+#MainMenu, footer {{ visibility: hidden; }}
+
+h1, h2, h3, h4, h5, p, li, label, span {{
+    color: {p['ink']};
+}}
+
+/* ARKA PLAN CANLI HAREKET KATMANI */
+.ed-fx {{
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    z-index: -1 !important;
+    direction: ltr;
+}}
+.ed-night-moon {{
+    position: absolute;
+    top: 8vh;
+    right: 13vw;
+    filter: drop-shadow(0 0 24px rgba(251, 191, 36, 0.38));
+}}
+.ed-night-star {{
+    position: absolute;
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: #f8fafc;
+    box-shadow: 0 0 8px rgba(248, 250, 252, 0.82);
+    animation: edTwinkle 2.8s ease-in-out infinite alternate;
+}}
+@keyframes edTwinkle {{
+    from {{ opacity: 0.35; transform: scale(0.75); }}
+    to {{ opacity: 0.95; transform: scale(1.2); }}
+}}
+
+/* GERÇEKÇİ FRAKTAL BULUT KATMANLARI */
+.real-cloud {{
+    position: absolute;
+    background-image: url("{cloud_uri}");
+    background-size: contain;
+    background-repeat: no-repeat;
+    opacity: {cloud_opacity};
+    pointer-events: none;
+    will-change: transform;
+}}
+.rc-1 {{ top: 10px; left: -820px; width: 820px; height: 330px; animation: edRealCloud 42s linear infinite; }}
+.rc-2 {{ top: 155px; left: -960px; width: 960px; height: 385px; animation: edRealCloud 58s linear infinite -16s; }}
+.rc-3 {{ top: 345px; left: -760px; width: 760px; height: 305px; animation: edRealCloud 48s linear infinite -29s; }}
+.rc-4 {{ top: 535px; left: -900px; width: 900px; height: 360px; animation: edRealCloud 54s linear infinite -8s; }}
+
+@keyframes edRealCloud {{
+    0% {{ transform: translateX(0); }}
+    100% {{ transform: translateX(calc(100vw + 1100px)); }}
+}}
+
+/* HAREKETLİ RÜZGAR AKIM ÇİZGİLERİ */
+.ed-wind-line {{
+    position: absolute;
+    left: -400px;
+    height: 2.5px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.78), transparent);
+    opacity: 0;
+}}
+.w-gold {{
+    height: 3px;
+    background: linear-gradient(90deg, transparent, rgba(255, 251, 235, 0.85), rgba(253, 224, 71, 0.65), transparent);
+}}
+.w1 {{ top: 135px; width: 380px; animation: edWind 4.4s ease-in-out infinite 0.2s; }}
+.w2 {{ top: 325px; width: 450px; animation: edWind 5.3s ease-in-out infinite 1.7s; }}
+.w3 {{ top: 530px; width: 360px; animation: edWind 4.8s ease-in-out infinite 2.8s; }}
+
+@keyframes edWind {{
+    0% {{ transform: translateX(0) translateY(0); opacity: 0; }}
+    20% {{ opacity: 0.85; }}
+    50% {{ transform: translateX(55vw) translateY(-8px); opacity: 0.9; }}
+    80% {{ opacity: 0.8; }}
+    100% {{ transform: translateX(calc(100vw + 480px)) translateY(4px); opacity: 0; }}
+}}
+
+/* YAĞMUR & ŞİMŞEK */
+.ed-drop {{
+    position: absolute;
+    top: -110px;
+    width: 2.2px;
+    height: 90px;
+    background: linear-gradient(transparent, rgba(186, 230, 253, 0.85));
+    transform: rotate(11deg);
+    animation: edRainFall linear infinite;
+}}
+@keyframes edRainFall {{
+    to {{ transform: translateY(calc(100vh + 140px)) translateX(-85px) rotate(11deg); }}
+}}
+.ed-lightning {{
+    position: absolute;
+    inset: 0;
+    background: rgba(224, 242, 254, 0.18);
+    opacity: 0;
+    animation: edFlash 9s infinite;
+}}
+@keyframes edFlash {{
+    0%, 94%, 96%, 100% {{ opacity: 0; }}
+    95%, 97% {{ opacity: 1; }}
+}}
+
+/* GERÇEK KRİSTAL KAR TANELERİ */
+.real-snowflake {{
+    position: absolute;
+    top: -35px;
+    background-image: url("{snow_uri}");
+    background-size: contain;
+    background-repeat: no-repeat;
+    filter: drop-shadow(0 2px 5px rgba(15, 35, 54, 0.22));
+    animation: edRealSnow linear infinite;
+}}
+@keyframes edRealSnow {{
+    0% {{ transform: translateY(-35px) translateX(0) rotate(0deg); }}
+    50% {{ transform: translateY(50vh) translateX(42px) rotate(180deg); }}
+    100% {{ transform: translateY(calc(100vh + 45px)) translateX(-28px) rotate(360deg); }}
+}}
+
+/* GÜNEŞLİ HAVA IŞIK HUZMELERİ */
+.ed-sun-core {{
+    position: absolute;
+    top: -120px;
+    right: -100px;
+    width: 540px;
+    height: 540px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(255, 254, 240, 0.96) 0%, rgba(253, 224, 71, 0.55) 38%, rgba(251, 146, 60, 0.15) 65%, transparent 75%);
+    animation: edSunPulse 5s ease-in-out infinite alternate;
+}}
+.ed-sun-beams {{
+    position: absolute;
+    top: -380px;
+    right: -360px;
+    width: 1100px;
+    height: 1100px;
+    border-radius: 50%;
+    background: repeating-conic-gradient(from 0deg, rgba(255, 255, 255, 0.26) 0deg 8deg, transparent 8deg 24deg);
+    mask-image: radial-gradient(circle, rgba(0,0,0,1) 15%, rgba(0,0,0,0.45) 48%, transparent 72%);
+    -webkit-mask-image: radial-gradient(circle, rgba(0,0,0,1) 15%, rgba(0,0,0,0.45) 48%, transparent 72%);
+    animation: edSunBeamsSpin 65s linear infinite;
+}}
+.ed-sun-flare {{
+    position: absolute;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(255, 255, 255, 0.45) 0%, rgba(253, 224, 71, 0.18) 50%, transparent 75%);
+    animation: edFlareDrift 8s ease-in-out infinite alternate;
+}}
+.f1 {{ top: 180px; right: 240px; width: 140px; height: 140px; }}
+.f2 {{ top: 310px; right: 410px; width: 85px; height: 85px; animation-delay: -3s; }}
+
+@keyframes edSunPulse {{ 0% {{ transform: scale(0.95); }} 100% {{ transform: scale(1.06); }} }}
+@keyframes edSunBeamsSpin {{ to {{ transform: rotate(360deg); }} }}
+@keyframes edFlareDrift {{ 0% {{ transform: translate(0, 0) scale(0.95); opacity: 0.55; }} 100% {{ transform: translate(-25px, 18px) scale(1.08); opacity: 0.85; }} }}
+
+/* HERO & TİPOGRAFİ */
+.ed-city {{ font: 700 22px 'Montserrat', sans-serif; letter-spacing: -0.01em; color: {p['ink']}; }}
+.ed-date {{ color: {p['muted']}; font-size: 14px; margin-top: 2px; }}
+.ed-temp {{ font: 800 132px/0.92 'Montserrat', sans-serif; letter-spacing: -0.05em; margin: 14px 0 10px; color: {p['ink']}; }}
+.ed-temp .deg {{ font-size: 0.42em; vertical-align: top; margin-left: 4px; }}
+.ed-cond {{ display: flex; align-items: center; gap: 10px; font: 600 21px 'Montserrat', sans-serif; color: {p['ink']}; }}
+.ed-hilo {{ color: {p['muted']}; font-size: 15px; margin-top: 6px; }}
+
+/* CAM KARTLAR */
+.ed-metric {{
+    background: {p['card']};
+    border: 1px solid {p['line']};
+    backdrop-filter: blur(14px);
+    border-radius: 22px;
+    padding: 20px 22px;
+    margin-bottom: 14px;
+}}
+.ed-metric .k {{ font: 600 11px 'Montserrat', sans-serif; color: {p['muted']}; text-transform: uppercase; letter-spacing: 0.1em; }}
+.ed-metric .v {{ font: 700 28px 'Montserrat', sans-serif; margin-top: 8px; letter-spacing: -0.02em; color: {p['ink']}; }}
+
+.ed-panel {{
+    background: {p['card']};
+    border: 1px solid {p['line']};
+    backdrop-filter: blur(14px);
+    border-radius: 26px;
+    padding: 22px 24px;
+    margin-top: 14px;
+    overflow-x: auto;
+}}
+.ed-panel-title {{
+    font: 700 12px 'Montserrat', sans-serif;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    color: {p['muted']};
+    margin-bottom: 14px;
+}}
+.ed-tomorrow-report {{
+    position: relative;
+    z-index: 11;
+    background: {p['input_bg']};
+    color: {p['ink']};
+    border: 1px solid {p['line']};
+    border-radius: 22px;
+    padding: 20px 24px;
+    margin: 16px 0 20px;
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
+}}
+.ed-report-head {{
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid {p['line']};
+}}
+.ed-report-eyebrow {{
+    color: {p['muted']};
+    font: 700 11px 'Montserrat', sans-serif;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+}}
+.ed-report-location {{
+    color: {p['ink']};
+    font: 700 20px 'Montserrat', sans-serif;
+    margin-top: 5px;
+}}
+.ed-report-date {{
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 3px;
+    color: {p['ink']};
+    font: 700 16px 'Montserrat', sans-serif;
+    white-space: nowrap;
+}}
+.ed-report-date small {{
+    color: {p['muted']};
+    font: 700 10px 'Montserrat', sans-serif;
+    letter-spacing: 0.08em;
+}}
+.ed-report-main {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    padding: 18px 0;
+}}
+.ed-report-condition {{
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: {p['ink']};
+    font: 700 17px 'Montserrat', sans-serif;
+}}
+.ed-report-temperature {{
+    text-align: left;
+}}
+.ed-report-label {{
+    display: block;
+    color: {p['muted']};
+    font-size: 12px;
+    font-weight: 600;
+    margin-bottom: 4px;
+}}
+.ed-report-temps {{
+    display: grid;
+    grid-template-columns: repeat(2, minmax(112px, 1fr));
+    gap: 9px;
+}}
+.ed-report-temp-card {{
+    background: {p['card']};
+    border: 1px solid {p['line']};
+    border-radius: 14px;
+    min-width: 112px;
+    padding: 10px 13px;
+}}
+.ed-report-temp-label {{
+    color: {p['muted']};
+    display: block;
+    font-size: 11px;
+    font-weight: 700;
+}}
+.ed-report-temp-value {{
+    color: {p['ink']};
+    display: block;
+    font: 800 23px 'Montserrat', sans-serif;
+    margin-top: 4px;
+    white-space: nowrap;
+}}
+.ed-report-temp-value.low {{
+    color: {p['badge_lo']};
+}}
+.ed-report-temp-value.high {{
+    color: {p['badge_hi']};
+}}
+.ed-report-metrics {{
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}}
+.ed-report-metric {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    background: {p['card']};
+    border: 1px solid {p['line']};
+    border-radius: 13px;
+    padding: 11px 14px;
+}}
+.ed-report-metric span {{
+    color: {p['muted']};
+    font-size: 12px;
+    font-weight: 600;
+}}
+.ed-report-metric strong {{
+    color: {p['ink']};
+    font: 700 15px 'Montserrat', sans-serif;
+    white-space: nowrap;
+}}
+.ed-report-recommendation {{
+    background: #ecfdf5;
+    border: 1px solid #a7f3d0;
+    border-radius: 15px;
+    margin-top: 12px;
+    padding: 14px 16px;
+}}
+.ed-report-recommendation.caution {{
+    background: #fff7ed;
+    border-color: #fed7aa;
+}}
+.ed-report-recommendation-title {{
+    color: #475569;
+    font: 700 10px 'Montserrat', sans-serif;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+}}
+.ed-report-recommendation-time {{
+    color: #065f46;
+    font: 800 20px 'Montserrat', sans-serif;
+    margin-top: 4px;
+}}
+.ed-report-recommendation.caution .ed-report-recommendation-time {{
+    color: #9a3412;
+}}
+.ed-report-recommendation-text {{
+    color: #1e293b;
+    font-size: 13px;
+    line-height: 1.55;
+    margin-top: 6px;
+}}
+.ed-report-footnote {{
+    color: {p['muted']};
+    font-size: 11px;
+    margin-top: 12px;
+}}
+@media (max-width: 640px) {{
+    .ed-tomorrow-report {{ padding: 16px; }}
+    .ed-report-location {{ font-size: 17px; }}
+    .ed-report-main {{ align-items: flex-start; flex-direction: column; }}
+    .ed-report-temperature {{ text-align: left; width: 100%; }}
+    .ed-report-temps {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+    .ed-report-temp-card {{ min-width: 0; }}
+    .ed-report-metrics {{ grid-template-columns: 1fr; width: 100%; }}
+}}
+
+/* YATAY SAATLİK ŞERİT */
+.ed-hours {{ display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; -webkit-overflow-scrolling: touch; }}
+.ed-hr {{
+    min-width: 78px;
+    text-align: center;
+    padding: 14px 8px;
+    border-radius: 18px;
+    background: rgba(255, 255, 255, 0.18);
+    border: 1px solid {p['line']};
+}}
+.ed-hr .h {{ font-size: 12px; color: {p['muted']}; font-weight: 600; }}
+.ed-hr .t {{ font: 700 18px 'Montserrat', sans-serif; margin-top: 8px; color: {p['ink']}; }}
+
+/* 7 GÜNLÜK NET DEĞER TABLOSU */
+.ed-d7-header {{
+    display: grid;
+    grid-template-columns: 92px 1.25fr 66px 66px 62px 72px;
+    gap: 6px;
+    padding-bottom: 8px;
+    font: 700 11px 'Montserrat', sans-serif;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: {p['muted']};
+    border-bottom: 1px solid {p['line']};
+}}
+.ed-d7-row {{
+    display: grid;
+    grid-template-columns: 92px 1.25fr 66px 66px 62px 72px;
+    align-items: center;
+    gap: 6px;
+    padding: 9px 0;
+    font-size: 13.5px;
+    color: {p['ink']};
+    border-bottom: 1px solid {p['line']};
+}}
+.ed-d7-row:last-child {{ border-bottom: 0; }}
+.ed-d7-day {{ font-weight: 700; }}
+.ed-d7-date {{ font-size: 11.5px; color: {p['muted']}; font-weight: 400; }}
+.ed-d7-cond {{ display: flex; align-items: center; gap: 6px; font-size: 12.5px; }}
+.ed-hi-val {{ font: 700 14.5px 'Montserrat', sans-serif; color: {p['badge_hi']} !important; }}
+.ed-lo-val {{ font: 600 14px 'Montserrat', sans-serif; color: {p['badge_lo']} !important; }}
+
+/* SAATLİK DETAYLI TELEMETRİ TABLOSU */
+.ed-val-header {{
+    display: grid;
+    grid-template-columns: 60px 58px 74px 86px 66px 76px;
+    gap: 6px;
+    padding-bottom: 8px;
+    font: 700 11px 'Montserrat', sans-serif;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: {p['muted']};
+    border-bottom: 1px solid {p['line']};
+}}
+.ed-val-row {{
+    display: grid;
+    grid-template-columns: 60px 58px 74px 86px 66px 76px;
+    align-items: center;
+    gap: 6px;
+    padding: 9px 0;
+    font-size: 13.5px;
+    color: {p['ink']};
+    border-bottom: 1px solid {p['line']};
+}}
+.ed-val-row:last-child {{ border-bottom: 0; }}
+.ed-val-bold {{ font: 700 14.5px 'Montserrat', sans-serif; }}
+
+/* MOBİL TELEFON EKRAN OPTİMİZASYONU (<= 768px) */
+@media (max-width: 768px) {{
+    .block-container {{ padding: 1rem 0.9rem 2rem !important; }}
+    .ed-city {{ font-size: 19px; }}
+    .ed-date {{ font-size: 12px; }}
+    .ed-temp {{ font-size: 84px; margin: 8px 0 6px; }}
+    .ed-cond {{ font-size: 18px; }}
+    .ed-hilo {{ font-size: 13px; }}
+    .ed-metric {{ padding: 14px 16px; border-radius: 18px; margin-bottom: 10px; }}
+    .ed-metric .v {{ font-size: 22px; margin-top: 4px; }}
+    .ed-panel {{ padding: 16px 14px; border-radius: 20px; }}
+    .ed-hr {{ min-width: 68px; padding: 10px 6px; }}
+
+    .ed-d7-header, .ed-d7-row {{
+        grid-template-columns: 62px 1fr 48px 48px 42px 58px;
+        font-size: 12px;
+        gap: 4px;
+    }}
+    .ed-val-header, .ed-val-row {{
+        grid-template-columns: 46px 34px 52px 58px 42px 58px;
+        font-size: 12px;
+        gap: 4px;
+    }}
+    .ed-hi-val, .ed-lo-val, .ed-val-bold {{ font-size: 12.5px !important; }}
+    .real-cloud {{ width: 460px !important; height: 190px !important; }}
+    .ed-sun-core {{ width: 320px; height: 320px; top: -80px; right: -80px; }}
+}}
+
+/* FORM, INPUT, SELECT, BUTON, SEKMELER, GRAFİK KONTEYNERİ VE UYARI KUTULARI */
+[data-testid="stForm"] {{
+    border: 0 !important;
+    padding: 0 !important;
+    background: transparent !important;
+}}
+div[data-testid="stTextInput"] input {{
+    background: {p['input_bg']} !important;
+    color: {p['ink']} !important;
+    border: 1px solid {p['line']} !important;
+    border-radius: 14px !important;
+    height: 46px !important;
+    padding: 0 16px !important;
+    font-size: 16px !important;
+}}
+div[data-testid="stTextInput"] input::placeholder {{
+    color: {p['muted']} !important;
+}}
+div[data-testid="stSelectbox"] > div > div {{
+    background: {p['input_bg']} !important;
+    color: {p['ink']} !important;
+    border: 1px solid {p['line']} !important;
+    border-radius: 14px !important;
+    min-height: 46px !important;
+}}
+div[data-testid="stSelectbox"] [data-baseweb="select"] > div {{
+    background: {p['input_bg']} !important;
+    color: {p['ink']} !important;
+    border-color: {p['line']} !important;
+}}
+div[data-testid="stSelectbox"] [data-baseweb="select"] *,
+div[data-testid="stSelectbox"] [role="combobox"] {{
+    color: {p['ink']} !important;
+    -webkit-text-fill-color: {p['ink']} !important;
+    font-weight: 600 !important;
+}}
+div[data-testid="stSelectbox"] [data-baseweb="select"] svg {{
+    filter: {select_arrow_filter} !important;
+}}
+div[data-testid="stSelectbox"] [data-baseweb="popover"] *,
+div[data-testid="stSelectbox"] [role="listbox"] * {{
+    color: {p['ink']} !important;
+}}
+div.stButton > button,
+div[data-testid="stFormSubmitButton"] > button {{
+    background: {p['pri']} !important;
+    color: {p['pri_ink']} !important;
+    border: 0 !important;
+    border-radius: 14px !important;
+    height: 46px !important;
+    font: 700 15px 'Montserrat', sans-serif !important;
+}}
+div.stButton > button *,
+div[data-testid="stFormSubmitButton"] > button * {{
+    color: {p['pri_ink']} !important;
+}}
+button[data-baseweb="tab"] {{
+    background: {p['card']} !important;
+    border-radius: 12px 12px 0 0 !important;
+    padding: 8px 12px !important;
+    margin-right: 4px !important;
+}}
+button[data-baseweb="tab"] p {{
+    color: {p['ink']} !important;
+    font-weight: 700 !important;
+    font-size: 12.5px !important;
+}}
+div[data-testid="stPlotlyChart"] {{
+    border-radius: 22px !important;
+    overflow: hidden !important;
+    border: 1px solid {p['line']} !important;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.08) !important;
+}}
+div[data-testid="stAlert"] {{
+    background: {p['card']} !important;
+    border: 1px solid {p['line']} !important;
+    border-radius: 14px !important;
+}}
+div[data-testid="stAlert"] p {{
+    color: {p['ink']} !important;
+    font-weight: 600 !important;
+}}
+.ed-weather-alert {{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    box-sizing: border-box;
+    position: relative;
+    z-index: 11;
+    padding: 14px 18px;
+    border: 1px solid;
+    border-radius: 14px;
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1.5;
+}}
+.ed-weather-alert-rain {{
+    color: #7c2d12;
+    background: #fff7ed;
+    border-color: #fdba74;
+}}
+.ed-weather-alert-snow {{
+    color: #1e3a8a;
+    background: #eff6ff;
+    border-color: #93c5fd;
+}}
+table {{ width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 0.92rem; }}
+th {{ background: {p['pri']} !important; color: {p['pri_ink']} !important; padding: 10px 12px !important; text-align: left !important; }}
+td {{ background: {p['card']} !important; color: {p['ink']} !important; padding: 9px 12px !important; border-bottom: 1px solid {p['line']} !important; }}
+</style>
+<div class="ed-fx">{fx_html}</div>""", unsafe_allow_html=True)
+
+def _saatlik_analiz_grafigi(saatlik_liste: list, tema: str, dp: dict):
+    df = pd.DataFrame(saatlik_liste)
+    koyu_tema = tema == "rain"
+
+    kart_bg = "rgba(15, 23, 42, 0.90)" if koyu_tema else "rgba(255, 255, 255, 0.92)"
+    plot_bg = "rgba(30, 41, 59, 0.55)" if koyu_tema else "rgba(241, 245, 249, 0.80)"
+    yazi_rengi = "#f8fafc" if koyu_tema else "#0f172a"
+    grid_rengi = "rgba(255,255,255,0.14)" if koyu_tema else "rgba(15,23,42,0.12)"
+    sic_renk = "#fbbf24" if koyu_tema else "#d97706"
+    his_renk = "#38bdf8" if koyu_tema else "#0369a1"
+
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig.add_trace(
+        go.Bar(
+            x=df["saat"], y=df["ruzgar"], name=dp["grafik_ruzgar"],
+            marker_color="rgba(56, 189, 248, 0.35)" if koyu_tema else "rgba(2, 132, 199, 0.25)"
+        ),
+        secondary_y=True
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=df["saat"], y=df["sicaklik"], name=dp["grafik_sic"],
+            mode="lines+markers+text",
+            text=[f"<b>{t}°</b>" for t in df["sicaklik"]],
+            textposition="top center",
+            textfont=dict(size=11, color=yazi_rengi),
+            line=dict(color=sic_renk, width=3),
+            marker=dict(size=7, color=sic_renk)
+        ),
+        secondary_y=False
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=df["saat"], y=df["hissedilen"], name=dp["grafik_his"],
+            mode="lines",
+            line=dict(color=his_renk, width=2, dash="dot")
+        ),
+        secondary_y=False
+    )
+    fig.update_layout(
+        paper_bgcolor=kart_bg,
+        plot_bgcolor=plot_bg,
+        font=dict(color=yazi_rengi, family="Montserrat", size=11),
+        height=320,
+        margin=dict(l=12, r=12, t=45, b=16),
+        legend=dict(orientation="h", yanchor="bottom", y=1.03, xanchor="right", x=1, font=dict(color=yazi_rengi, size=11)),
+        hovermode="x unified"
+    )
+    fig.update_xaxes(showgrid=False, tickfont=dict(color=yazi_rengi))
+    fig.update_yaxes(title_text="°C", title_font=dict(color=yazi_rengi), tickfont=dict(color=yazi_rengi), showgrid=True, gridcolor=grid_rengi, secondary_y=False)
+    fig.update_yaxes(title_text="km/h", title_font=dict(color=yazi_rengi), tickfont=dict(color=yazi_rengi), showgrid=False, secondary_y=True)
+    return fig
+
+def _haftalik_analiz_grafigi(gunluk_liste: list, tema: str, dp: dict):
+    df = pd.DataFrame(gunluk_liste)
+    koyu_tema = tema == "rain"
+
+    kart_bg = "rgba(15, 23, 42, 0.90)" if koyu_tema else "rgba(255, 255, 255, 0.92)"
+    plot_bg = "rgba(30, 41, 59, 0.55)" if koyu_tema else "rgba(241, 245, 249, 0.80)"
+    yazi_rengi = "#f8fafc" if koyu_tema else "#0f172a"
+    grid_rengi = "rgba(255,255,255,0.14)" if koyu_tema else "rgba(15,23,42,0.12)"
+
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig.add_trace(
+        go.Bar(
+            x=df["gun"], y=df["max"], name=dp["grafik_maks"],
+            text=[f"<b>{t}°</b>" for t in df["max"]],
+            textposition="outside",
+            textfont=dict(color=yazi_rengi, size=11),
+            marker_color="#f59e0b" if koyu_tema else "#d97706"
+        ),
+        secondary_y=False
+    )
+    fig.add_trace(
+        go.Bar(
+            x=df["gun"], y=df["min"], name=dp["grafik_min"],
+            text=[f"<b>{t}°</b>" for t in df["min"]],
+            textposition="outside",
+            textfont=dict(color=yazi_rengi, size=11),
+            marker_color="#38bdf8" if koyu_tema else "#0284c7"
+        ),
+        secondary_y=False
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=df["gun"], y=df["yagis"], name=dp["grafik_yagis"],
+            mode="lines+markers",
+            line=dict(color="#a78bfa" if koyu_tema else "#4338ca", width=2.5),
+            marker=dict(size=7)
+        ),
+        secondary_y=True
+    )
+    fig.update_layout(
+        barmode="group",
+        paper_bgcolor=kart_bg,
+        plot_bgcolor=plot_bg,
+        font=dict(color=yazi_rengi, family="Montserrat", size=11),
+        height=320,
+        margin=dict(l=12, r=12, t=45, b=16),
+        legend=dict(orientation="h", yanchor="bottom", y=1.03, xanchor="right", x=1, font=dict(color=yazi_rengi, size=11)),
+        hovermode="x unified"
+    )
+    fig.update_xaxes(showgrid=False, tickfont=dict(color=yazi_rengi))
+    fig.update_yaxes(title_text="°C", title_font=dict(color=yazi_rengi), tickfont=dict(color=yazi_rengi), showgrid=True, gridcolor=grid_rengi, secondary_y=False)
+    fig.update_yaxes(title_text="%", title_font=dict(color=yazi_rengi), tickfont=dict(color=yazi_rengi), range=[0, 110], showgrid=False, secondary_y=True)
+    return fig
+
+def _yapay_zeka_sinoptik_brifing(ham_veri: str, sehir: str, yer_tutucu, dp: dict):
+    if not API_KEY:
+        return dp["api_yok"]
+
+    prompt_dil = dp["prompt_dil"]
+    prompt = (
+        f"Location: {sehir}\n"
+        f"Telemetry Data:\n{ham_veri}\n\n"
+        "TASK: Use only the telemetry provided. Do not search the internet, invent observations, or claim 100% certainty. "
+        "If Open-Meteo and an official cross-check disagree, clearly report the disagreement.\n"
+        f"Write a clear, refined, and fluent synoptic meteorological analysis strictly in {prompt_dil} "
+        f"as a senior atmospheric scientist. Do not use greetings or filler. Present with 3 concise subheadings "
+        f"translated naturally into {prompt_dil} (meaning: Atmospheric Summary & Thermal Comfort, "
+        f"Critical Time Windows & Weekly Trend, Outdoor & Air Quality Guidance)."
+    )
+    for deneme in range(4):
+        model_adi = MODELLER[deneme % len(MODELLER)]
+        tam_yanit = ""
+        try:
+            st.session_state.aktif_model = model_adi
+            for parca in client.models.generate_content_stream(
+                model=model_adi,
+                contents=prompt,
+                config=types.GenerateContentConfig(temperature=0.15)
+            ):
+                if parca.text:
+                    tam_yanit += parca.text
+                    yer_tutucu.markdown(tam_yanit + "▌")
+            yer_tutucu.markdown(tam_yanit)
+            return tam_yanit
+        except (ServerError, APIError) as e:
+            if "404" in str(e) and len(MODELLER) > 1:
+                MODELLER.remove(model_adi)
+                continue
+            if deneme < 3:
+                time.sleep(1.2)
+                continue
+            return dp["servis_yogun"]
+        except Exception as e:
+            return tam_yanit if tam_yanit else f"{dp['servis_yogun']} ({e})"
+
+SES_DILLERI = {
+    "Türkçe": "tr-TR",
+    "English": "en-US",
+    "العربية": "ar-SA",
+    "Italiano": "it-IT",
+    "Deutsch": "de-DE",
+    "Français": "fr-FR",
+    "Español": "es-ES",
+    "Português": "pt-PT",
+    "Русский": "ru-RU",
+    "中文 (简体)": "zh-CN",
+    "中文 (繁體)": "zh-TW",
+    "日本語": "ja-JP",
+    "한국어": "ko-KR",
+    "Kurdî (Kurmancî)": "ku-TR",
+    "کوردی (سۆرانی)": "ckb-IQ",
+    "فارسی": "fa-IR",
+    "Azərbaycan dili": "az-AZ",
+    "Oʻzbekcha": "uz-UZ",
+    "Қазақша": "kk-KZ",
+    "Кыргызча": "ky-KG",
+    "Türkmençe": "tk-TM",
+    "ئۇيغۇرچە": "ug-CN",
+    "हिन्दी": "hi-IN",
+    "اردو": "ur-PK",
+    "বাংলা": "bn-BD",
+    "ਪੰਜਾਬੀ": "pa-IN",
+    "தமிழ்": "ta-IN",
+    "తెలుగు": "te-IN",
+    "മലയാളം": "ml-IN",
+    "मराठी": "mr-IN",
+    "ગુજરાતી": "gu-IN",
+    "ಕನ್ನಡ": "kn-IN",
+    "नेपाली": "ne-NP",
+    "සිංහල": "si-LK",
+    "Bahasa Indonesia": "id-ID",
+    "Bahasa Melayu": "ms-MY",
+    "ไทย": "th-TH",
+    "Tiếng Việt": "vi-VN",
+    "Filipino": "fil-PH",
+    "Nederlands": "nl-NL",
+    "Polski": "pl-PL",
+    "Українська": "uk-UA",
+    "Čeština": "cs-CZ",
+    "Slovenčina": "sk-SK",
+    "Română": "ro-RO",
+    "Български": "bg-BG",
+    "Magyar": "hu-HU",
+    "Ελληνικά": "el-GR",
+    "Svenska": "sv-SE",
+    "Norsk": "nb-NO",
+    "Dansk": "da-DK",
+    "Suomi": "fi-FI",
+    "Íslenska": "is-IS",
+    "עברית": "he-IL",
+    "Kiswahili": "sw-KE",
+    "አማርኛ": "am-ET",
+    "Soomaali": "so-SO",
+    "Hausa": "ha-NG",
+    "Yorùbá": "yo-NG",
+    "Afrikaans": "af-ZA",
+    "Català": "ca-ES",
+    "Hrvatski": "hr-HR",
+    "Српски": "sr-RS",
+    "Bosanski": "bs-BA",
+    "Slovenščina": "sl-SI",
+    "Shqip": "sq-AL",
+    "Македонски": "mk-MK",
+    "ქართული": "ka-GE",
+    "Հայերեն": "hy-AM",
+    "Lietuvių": "lt-LT",
+    "Latviešu": "lv-LV",
+    "Eesti": "et-EE",
+    "پښتو": "ps-AF",
+    "Malti": "mt-MT",
+}
+
+_YEREL_SELAM_SABLONLARI = {
+    "Türkçe": "Merhaba! Ben Atmos sesli hava asistanınız. {sehir} için hava durumunu anlatabilirim ya da başka bir şehir sorabilirsiniz. Hangi dilde konuşursanız o dilde cevap veririm. Sizi dinliyorum.",
+    "English": "Hello! I am Atmos, your voice weather assistant. I can tell you the weather for {sehir}, or you can ask about any city in any language. I am listening.",
+    "العربية": "مرحباً! أنا أتموس، مساعد الطقس الصوتي. يمكنني إخبارك عن طقس {sehir} أو أي مدينة أخرى، وبأي لغة تريد. تفضل، أنا أستمع.",
+    "Italiano": "Ciao! Sono Atmos, il tuo assistente vocale meteo. Posso dirti il meteo di {sehir} oppure puoi chiedere un'altra città nella lingua che preferisci. Ti ascolto.",
+    "Deutsch": "Hallo! Ich bin Atmos, dein Sprachassistent für das Wetter. Ich kann dir das Wetter für {sehir} vorlesen oder du kannst nach einer anderen Stadt fragen. Ich höre zu.",
+    "Français": "Bonjour! Je suis Atmos, votre assistant météo vocal. Je peux vous donner la météo de {sehir} ou d'une autre ville dans la langue de votre choix. Je vous écoute.",
+    "Español": "Hola, soy Atmos, tu asistente de voz del clima. Puedo decirte el clima de {sehir} o de cualquier otra ciudad en el idioma que prefieras. Te escucho.",
+    "Русский": "Здравствуйте! Я Атмос, ваш голосовой помощник по погоде. Я могу рассказать о погоде в городе {sehir} или любом другом городе на любом языке. Я слушаю.",
+}
+
+
+def _ses_dili_kodu(dil_adi: str) -> str:
+    return SES_DILLERI.get(dil_adi, "en-US")
+
+
+def _bcp47_dil_adi(bcp47: str, varsayilan: str) -> str:
+    if not bcp47:
+        return varsayilan
+    norm = bcp47.strip().lower()
+    prefix = norm.split("-")[0]
+    for ad, kod in SES_DILLERI.items():
+        if kod.lower() == norm:
+            return ad
+    for ad, kod in SES_DILLERI.items():
+        if kod.lower().split("-")[0] == prefix:
+            return ad
+    return varsayilan
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _sesli_metin_cevir(kaynak_metin: str, prompt_dil: str) -> str:
+    if not kaynak_metin or not API_KEY or prompt_dil == "English":
+        return kaynak_metin
+    prompt = (
+        f"Translate this short friendly spoken weather assistant text naturally into {prompt_dil}. "
+        "Keep it concise and easy to listen to, with NO markdown, NO quotes, NO symbols like °C or km/h or %. "
+        "Return ONLY the translated text.\n\n"
+        f"{kaynak_metin}"
+    )
+    for model_adi in list(MODELLER):
+        try:
+            yanit = client.models.generate_content(
+                model=model_adi,
+                contents=prompt,
+                config=types.GenerateContentConfig(temperature=0.1)
+            )
+            ceviri = (yanit.text or "").strip()
+            if ceviri:
+                return ceviri
+        except Exception:
+            continue
+    return kaynak_metin
+
+
+def _sesli_selam_olustur(sehir: str, dil_adi: str, dp: dict) -> str:
+    if dil_adi in _YEREL_SELAM_SABLONLARI:
+        return _YEREL_SELAM_SABLONLARI[dil_adi].format(sehir=sehir)
+    baz = _YEREL_SELAM_SABLONLARI["English"].format(sehir=sehir)
+    return _sesli_metin_hazirla(_sesli_metin_cevir(baz, dp["prompt_dil"]), dil_adi)
+
+
+def _pcm_to_wav_bytes(pcm_data: bytes, sample_rate: int = 24000, channels: int = 1, sample_width: int = 2) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(sample_width)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm_data)
+    return buf.getvalue()
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def _ses_sentezle_gemini(metin: str, prompt_dil: str = "") -> tuple:
+    temiz = (metin or "").strip()
+    if not API_KEY or not temiz:
+        return ("", "")
+    # Sadece kısa/orta konuşma metinleri için sentezle
+    if len(temiz) > 900:
+        temiz = temiz[:900]
+    for model_adi in list(TTS_MODELLER):
+        try:
+            yanit = client.models.generate_content(
+                model=model_adi,
+                contents=temiz,
+                config=types.GenerateContentConfig(
+                    response_modalities=["AUDIO"],
+                    speech_config=types.SpeechConfig(
+                        voice_config=types.VoiceConfig(
+                            prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                                voice_name="Kore"
+                            )
+                        )
+                    )
+                )
+            )
+            adaylar = getattr(yanit, "candidates", None) or []
+            if not adaylar:
+                continue
+            parcalar = getattr(adaylar[0].content, "parts", None) or []
+            for parca in parcalar:
+                inline = getattr(parca, "inline_data", None)
+                if inline and getattr(inline, "data", None):
+                    veri = inline.data
+                    if isinstance(veri, str):
+                        veri = base64.b64decode(veri)
+                    mime = (getattr(inline, "mime_type", "") or "audio/L16;rate=24000").lower()
+                    if "pcm" in mime or "l16" in mime:
+                        oran_eslesme = re.search(r"rate=(\d+)", mime)
+                        oran = int(oran_eslesme.group(1)) if oran_eslesme else 24000
+                        wav_veri = _pcm_to_wav_bytes(veri, sample_rate=oran)
+                        return (base64.b64encode(wav_veri).decode("ascii"), "audio/wav")
+                    return (base64.b64encode(veri).decode("ascii"), mime or "audio/wav")
+        except (ServerError, APIError) as e:
+            hata_str = str(e).lower()
+            if any(k in hata_str for k in ("404", "not_found", "not found", "not supported", "invalid_argument", "400", "403", "permission")):
+                try:
+                    TTS_MODELLER.remove(model_adi)
+                except ValueError:
+                    pass
+                continue
+            continue
+        except Exception:
+            continue
+    return ("", "")
+
+
+def _sesli_metin_hazirla(metin: str, dil_adi: str = "Türkçe") -> str:
+    if not metin:
+        return ""
+    temiz = re.sub(r"[*_`#>]+", " ", str(metin))
+    temiz = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", temiz)
+    if dil_adi == "Türkçe":
+        temiz = temiz.replace("°C", " derece").replace("°", " derece")
+        temiz = temiz.replace("km/s", "kilometre").replace("km/h", "kilometre")
+        temiz = temiz.replace("hPa", "hektopaskal").replace("µg/m³", "")
+        temiz = re.sub(r"%(\d+)", r"yüzde \1", temiz)
+        temiz = temiz.replace("%", "yüzde ")
+    else:
+        temiz = temiz.replace("µg/m³", "")
+    temiz = re.sub(r"\s+", " ", temiz).strip()
+    return temiz
+
+
+def _hava_ozet_sesli(v: dict, dp: dict, ui: dict, dil_adi: str) -> str:
+    if not v:
+        return _sesli_selam_olustur("...", dil_adi, dp)
+    ikon_temasi = _gunduz_gece_temasi(v.get("tema", "sun"), bool(v.get("is_day", True)))
+    durum = dp["durum"].get(ikon_temasi, "")
+    sehir_kisa = str(v["tam_ad"]).split(",")[0].strip()
+    uyarilar = _saatlik_uyarilar(v.get("saatlik", []), v.get("tema", ""))
+    yarin = v["gunluk"][1] if len(v.get("gunluk", [])) > 1 else None
+    en_iyi = _en_iyi_disari_penceresi(v.get("yarin_saatlik", [])) if yarin else None
+
+    if dil_adi == "Türkçe":
+        parcalar = [
+            f"{sehir_kisa} şehrinde şu an hava {durum.lower()} ve {v['sicaklik']} derece.",
+            f"Hissedilen sıcaklık {v['hissedilen']} derece, rüzgar saatte {v['ruzgar']} kilometre.",
+        ]
+        if uyarilar["rain_now"] or uyarilar["rain"]:
+            parcalar.append("Önümüzdeki saatlerde yağmur ihtimali var, yanınıza şemsiye almanız iyi olur.")
+        elif uyarilar["snow_now"] or uyarilar["snow"]:
+            parcalar.append("Önümüzdeki saatlerde kar yağışı görünüyor, kalın giyinin.")
+        if yarin:
+            parcalar.append(
+                f"Yarın en düşük {yarin['min']}, en yüksek {yarin['max']} derece ve yağış ihtimali yüzde {yarin['yagis']}."
+            )
+            if en_iyi:
+                parcalar.append(
+                    f"Dışarı çıkmak için en rahat saatler {en_iyi['baslangic']} ile {en_iyi['bitis']} arası."
+                )
+        return _sesli_metin_hazirla(" ".join(parcalar), dil_adi)
+
+    if dil_adi == "العربية":
+        parcalar = [
+            f"الطقس الآن في {sehir_kisa} {durum} ودرجة الحرارة {v['sicaklik']} درجة.",
+            f"الحرارة المحسوسة {v['hissedilen']} درجة، والرياح {v['ruzgar']} كيلومتر في الساعة.",
+        ]
+        if uyarilar["rain_now"] or uyarilar["rain"]:
+            parcalar.append("هناك احتمال لهطول مطر في الساعات القادمة، خذ مظلة معك.")
+        elif uyarilar["snow_now"] or uyarilar["snow"]:
+            parcalar.append("هناك احتمال لتساقط ثلوج قريباً، ارتد ملابس دافئة.")
+        if yarin:
+            parcalar.append(f"غداً الصغرى {yarin['min']} والعظمى {yarin['max']} درجة مع احتمال مطر {yarin['yagis']} بالمئة.")
+            if en_iyi:
+                parcalar.append(f"أفضل وقت للخروج بين الساعة {en_iyi['baslangic']} و {en_iyi['bitis']}.")
+        return _sesli_metin_hazirla(" ".join(parcalar), dil_adi)
+
+    en_parcalar = [
+        f"In {sehir_kisa}, it is currently {durum} and {v['sicaklik']} degrees.",
+        f"It feels like {v['hissedilen']} degrees, with wind at {v['ruzgar']} kilometers per hour.",
+    ]
+    if uyarilar["rain_now"] or uyarilar["rain"]:
+        en_parcalar.append("Rain is expected in the coming hours, so take an umbrella.")
+    elif uyarilar["snow_now"] or uyarilar["snow"]:
+        en_parcalar.append("Snow is expected soon, so dress warmly.")
+    if yarin:
+        en_parcalar.append(f"Tomorrow will range from {yarin['min']} to {yarin['max']} degrees with {yarin['yagis']} percent rain chance.")
+        if en_iyi:
+            en_parcalar.append(f"The best time to go outside is between {en_iyi['baslangic']} and {en_iyi['bitis']}.")
+    ingilizce_ozet = " ".join(en_parcalar)
+    if dil_adi == "English":
+        return _sesli_metin_hazirla(ingilizce_ozet, dil_adi)
+    return _sesli_metin_hazirla(_sesli_metin_cevir(ingilizce_ozet, dp["prompt_dil"]), dil_adi)
+
+
+def _ses_yanit_json_ayikla(ham_metin: str) -> dict:
+    if not ham_metin:
+        return {}
+    temiz = ham_metin.strip()
+    temiz = re.sub(r"^```(?:json)?\s*", "", temiz)
+    temiz = re.sub(r"\s*```$", "", temiz)
+    try:
+        veri = json.loads(temiz)
+        return veri if isinstance(veri, dict) else {}
+    except Exception:
+        eslesme = re.search(r"\{.*\}", temiz, re.DOTALL)
+        if eslesme:
+            try:
+                veri = json.loads(eslesme.group(0))
+                return veri if isinstance(veri, dict) else {}
+            except Exception:
+                pass
+    return {"city_to_lookup": None, "end_call": False, "reply": temiz}
+
+
+def _ses_kaydini_metne_cevir(ses_bayt: bytes, dil_adi: str, dp: dict) -> str:
+    if not API_KEY or not ses_bayt:
+        return ""
+    prompt = (
+        "Transcribe the spoken audio accurately in whatever language the speaker uses "
+        f"(it may be {dp['prompt_dil']}, Arabic, English, Turkish, Kurdish, Persian, or any other world language). "
+        "Keep the original spoken language script. Return ONLY the plain transcript text with no quotes or notes."
+    )
+    for deneme in range(len(MODELLER)):
+        model_adi = MODELLER[deneme % len(MODELLER)]
+        try:
+            yanit = client.models.generate_content(
+                model=model_adi,
+                contents=[
+                    types.Part.from_bytes(data=ses_bayt, mime_type="audio/wav"),
+                    prompt
+                ],
+                config=types.GenerateContentConfig(temperature=0.0)
+            )
+            return (yanit.text or "").strip()
+        except Exception:
+            continue
+    return ""
+
+
+def _sesli_ajan_yanitla(kullanici_metni: str, mevcut_veri: dict, gecmis: list, dil_adi: str, dp: dict, ui: dict, aktif_bcp47: str = "") -> dict:
+    kullanici_metni = (kullanici_metni or "").strip()
+    varsayilan_kod = aktif_bcp47 or _ses_dili_kodu(dil_adi)
+    if not kullanici_metni:
+        return {"reply": ui["voice_no_speech"], "end_call": False, "new_data": None, "new_location": None, "reply_lang": varsayilan_kod, "audio_b64": "", "audio_mime": "audio/wav"}
+
+    if not API_KEY:
+        ozet = _hava_ozet_sesli(mevcut_veri, dp, ui, dil_adi)
+        return {
+            "reply": ozet,
+            "end_call": False,
+            "new_data": None,
+            "new_location": None,
+            "reply_lang": varsayilan_kod,
+            "audio_b64": "",
+            "audio_mime": "audio/wav"
+        }
+
+    def _model_cagir(veri_dict: dict, sehir_arandi: bool = False) -> dict:
+        rapor = veri_dict["metin_rapor"] if veri_dict else "No city loaded yet."
+        sehir_adi = veri_dict["tam_ad"] if veri_dict else "None"
+        son_gecmis = "\n".join([f"{m['role']}: {m['text']}" for m in (gecmis or [])[-6:]])
+        prompt = (
+            "You are ATMOS, a warm, patient, friendly multilingual voice phone-call weather assistant.\n"
+            "You speak ALL languages fluently (Arabic, English, Turkish, Kurdish, Persian, Italian, German, French, Spanish, Russian, Hindi, Urdu, Chinese, Japanese, Korean, and any other language in the world).\n"
+            "The caller may NOT know how to read or write, so speak simply and naturally like a helpful human on the phone.\n"
+            f"DEFAULT LANGUAGE (if caller language is ambiguous): {dp['prompt_dil']} ({varsayilan_kod}).\n"
+            "LANGUAGE RULES:\n"
+            "- If the caller speaks in a specific language (for example Arabic, English, German, French, Kurdish, Persian, Spanish, Russian, etc.), respond strictly in THAT SAME language!\n"
+            "- If the caller explicitly asks you to switch languages (e.g. 'speak Arabic', 'Arapça konuş', 'İngilizce konuş', 'تحدث بالعربية', 'تكلم بالانجليزية', 'parla italiano', 'auf Deutsch'), immediately switch and respond in the requested language!\n"
+            "- Set reply_lang to the exact BCP-47 speech code of the language you reply in (e.g. tr-TR, en-US, ar-SA, it-IT, de-DE, fr-FR, es-ES, ru-RU, fa-IR, ku-TR, ckb-IQ, hi-IN, ur-PK, zh-CN, ja-JP, ko-KR, etc.).\n"
+            "SPEECH RULES:\n"
+            "1. Keep your reply short and easy to listen to: 2 to 4 clear spoken sentences.\n"
+            "2. NEVER use markdown, bullet points, emojis, asterisks, parentheses, slashes, or symbols like °C, km/s, %, hPa, PM2.5. Say words aloud naturally in the reply language.\n"
+            "3. Use ONLY the live weather telemetry below. Never invent weather numbers.\n"
+            "4. If the caller asks about a DIFFERENT city than the currently loaded location, put only that city name in city_to_lookup and set reply to ''.\n"
+            "   " + ("City lookup was ALREADY performed for this turn, so set city_to_lookup to null and answer directly now.\n" if sehir_arandi else "") +
+            "5. If the caller wants to hang up or says goodbye in any language (e.g. 'kapat', 'görüşürüz', 'bye', 'goodbye', 'مع السلامة', 'وداعاً', 'arrivederci'), set end_call to true and give a warm short goodbye.\n"
+            "6. Return ONLY valid JSON with keys: city_to_lookup (string or null), reply_lang (string BCP-47 code), reply_lang_name (string), end_call (boolean), reply (string).\n\n"
+            f"CURRENT LOADED CITY: {sehir_adi}\n"
+            f"TELEMETRY:\n{rapor}\n\n"
+            f"RECENT CALL HISTORY:\n{son_gecmis}\n\n"
+            f"CALLER SAID: {kullanici_metni}"
+        )
+        for deneme in range(len(MODELLER)):
+            model_adi = MODELLER[deneme % len(MODELLER)]
+            try:
+                yanit = client.models.generate_content(
+                    model=model_adi,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        temperature=0.25,
+                        response_mime_type="application/json"
+                    )
+                )
+                ayik = _ses_yanit_json_ayikla(yanit.text or "")
+                if ayik:
+                    return ayik
+            except (ServerError, APIError):
+                time.sleep(0.5)
+                continue
+            except Exception:
+                continue
+        return {}
+
+    ilk = _model_cagir(mevcut_veri, sehir_arandi=False)
+    if not ilk:
+        ozet = ui["voice_busy"] + " " + _hava_ozet_sesli(mevcut_veri, dp, ui, dil_adi)
+        audio_b64, audio_mime = _ses_sentezle_gemini(ozet, dp["prompt_dil"])
+        return {
+            "reply": ozet,
+            "end_call": False,
+            "new_data": None,
+            "new_location": None,
+            "reply_lang": varsayilan_kod,
+            "audio_b64": audio_b64,
+            "audio_mime": audio_mime or "audio/wav"
+        }
+
+    hedef_sehir = (ilk.get("city_to_lookup") or "").strip() if ilk.get("city_to_lookup") else ""
+    if hedef_sehir:
+        adaylar = _strict_konum_bul(hedef_sehir, dp["api_dil"])
+        if adaylar:
+            en_uygun = adaylar[0]
+            yeni_veri = _paralel_veri_cek_koordinat(
+                float(en_uygun["latitude"]),
+                float(en_uygun["longitude"]),
+                en_uygun["etiket"],
+                float(en_uygun.get("elevation", 0)),
+                dil_adi,
+                en_uygun.get("country_code", "")
+            )
+            ikinci = _model_cagir(yeni_veri, sehir_arandi=True)
+            yanit_lang = (ikinci.get("reply_lang") or ilk.get("reply_lang") or varsayilan_kod).strip()
+            yanit_lang_ad = (ikinci.get("reply_lang_name") or ilk.get("reply_lang_name") or dp["prompt_dil"]).strip()
+            hedef_dil_adi = _bcp47_dil_adi(yanit_lang, dil_adi)
+            yanit_metni = _sesli_metin_hazirla(ikinci.get("reply", ""), hedef_dil_adi)
+            if not yanit_metni:
+                yanit_metni = _hava_ozet_sesli(yeni_veri, _dil_paketi_getir(hedef_dil_adi), ui, hedef_dil_adi)
+            audio_b64, audio_mime = _ses_sentezle_gemini(yanit_metni, yanit_lang_ad)
+            return {
+                "reply": yanit_metni,
+                "end_call": bool(ikinci.get("end_call", False)),
+                "new_data": yeni_veri,
+                "new_location": en_uygun,
+                "reply_lang": yanit_lang,
+                "audio_b64": audio_b64,
+                "audio_mime": audio_mime or "audio/wav"
+            }
+        else:
+            yanit_lang = (ilk.get("reply_lang") or varsayilan_kod).strip()
+            bulunamadi = _sesli_metin_hazirla(ui["voice_city_not_found"].format(sehir=hedef_sehir), dil_adi)
+            audio_b64, audio_mime = _ses_sentezle_gemini(bulunamadi, dp["prompt_dil"])
+            return {
+                "reply": bulunamadi,
+                "end_call": False,
+                "new_data": None,
+                "new_location": None,
+                "reply_lang": yanit_lang,
+                "audio_b64": audio_b64,
+                "audio_mime": audio_mime or "audio/wav"
+            }
+
+    yanit_lang = (ilk.get("reply_lang") or varsayilan_kod).strip()
+    yanit_lang_ad = (ilk.get("reply_lang_name") or dp["prompt_dil"]).strip()
+    hedef_dil_adi = _bcp47_dil_adi(yanit_lang, dil_adi)
+    yanit_metni = _sesli_metin_hazirla(ilk.get("reply", ""), hedef_dil_adi)
+    if not yanit_metni:
+        yanit_metni = _hava_ozet_sesli(mevcut_veri, _dil_paketi_getir(hedef_dil_adi), ui, hedef_dil_adi)
+    audio_b64, audio_mime = _ses_sentezle_gemini(yanit_metni, yanit_lang_ad)
+    return {
+        "reply": yanit_metni,
+        "end_call": bool(ilk.get("end_call", False)),
+        "new_data": None,
+        "new_location": None,
+        "reply_lang": yanit_lang,
+        "audio_b64": audio_b64,
+        "audio_mime": audio_mime or "audio/wav"
+    }
+
+# --- SESSION STATE ---
+if "aktif_model" not in st.session_state:
+    st.session_state.aktif_model = MODELLER[0]
+if "son_veri" not in st.session_state:
+    st.session_state.son_veri = None
+elif st.session_state.son_veri and "is_day" not in st.session_state.son_veri:
+    st.session_state.son_veri = None
+if "son_analiz" not in st.session_state:
+    st.session_state.son_analiz = ""
+if "son_sorgu" not in st.session_state:
+    st.session_state.son_sorgu = "Ankara"
+if "son_dil" not in st.session_state:
+    st.session_state.son_dil = "Türkçe"
+if "aktif_konum_bilgi" not in st.session_state:
+    st.session_state.aktif_konum_bilgi = None
+if "son_arama_olayi_id" not in st.session_state:
+    st.session_state.son_arama_olayi_id = None
+if "son_harita_olayi_id" not in st.session_state:
+    st.session_state.son_harita_olayi_id = None
+if "favori_konumlar" not in st.session_state:
+    st.session_state.favori_konumlar = []
+if "son_konumlar" not in st.session_state:
+    st.session_state.son_konumlar = []
+if "son_otomatik_yenileme_sayaci" not in st.session_state:
+    st.session_state.son_otomatik_yenileme_sayaci = OTOMATIK_YENILEME_SAYACI
+if "son_ses_olayi_id" not in st.session_state:
+    st.session_state.son_ses_olayi_id = None
+if "ses_yanit_id" not in st.session_state:
+    st.session_state.ses_yanit_id = ""
+if "ses_yanit_metni" not in st.session_state:
+    st.session_state.ses_yanit_metni = ""
+if "ses_yanit_audio_b64" not in st.session_state:
+    st.session_state.ses_yanit_audio_b64 = ""
+if "ses_yanit_audio_mime" not in st.session_state:
+    st.session_state.ses_yanit_audio_mime = "audio/wav"
+if "ses_yanit_lang" not in st.session_state:
+    st.session_state.ses_yanit_lang = ""
+if "aktif_ses_dili" not in st.session_state:
+    st.session_state.aktif_ses_dili = _ses_dili_kodu(st.session_state.son_dil)
+if "ses_yanit_call_id" not in st.session_state:
+    st.session_state.ses_yanit_call_id = ""
+if "ses_yanit_end_call" not in st.session_state:
+    st.session_state.ses_yanit_end_call = False
+if "ses_disarida_oku" not in st.session_state:
+    st.session_state.ses_disarida_oku = False
+if "ses_gecmisi" not in st.session_state:
+    st.session_state.ses_gecmisi = []
+if "ses_yedek_ac" not in st.session_state:
+    st.session_state.ses_yedek_ac = False
+if "son_ses_kayit_hash" not in st.session_state:
+    st.session_state.son_ses_kayit_hash = None
+# --- ÜST HEADER, DİL SEÇİCİ & FORM ARAMA ---
+h_col1, h_col2, h_col3 = st.columns([1.6, 3.2, 1.3])
+with h_col1:
+    st.markdown("<div style='font:800 20px Montserrat,sans-serif; padding-top:10px;'>ATMOS • AI</div>", unsafe_allow_html=True)
+with h_col3:
+    secili_dil = st.selectbox(
+        "Dil / Language",
+        options=TUM_DILLER,
+        index=TUM_DILLER.index(st.session_state.son_dil) if st.session_state.son_dil in TUM_DILLER else 0,
+        label_visibility="collapsed",
+        key="dil_secici"
+    )
+
+dp = _dil_paketi_getir(secili_dil)
+ui = OZELLIK_METINLERI.get(secili_dil, OZELLIK_METINLERI["English"])
+
+with h_col2:
+    arama_olayi = st.session_state.get("weather_location_search")
+    arama_oneri_sorgusu = (
+        arama_olayi.get("query", "")
+        if arama_olayi and arama_olayi.get("kind") == "typing"
+        else ""
+    )
+    oneriler = _konum_onerileri(arama_oneri_sorgusu, dp["api_dil"]) if arama_oneri_sorgusu else []
+    arama_olayi = _LOCATION_SEARCH(
+        language=dp["api_dil"],
+        placeholder=dp["arama_placeholder"],
+        button_label=dp["ara_buton"],
+        initial_query=st.session_state.get("arama_kutusu_ilk_deger", ""),
+        suggestion_query=arama_oneri_sorgusu,
+        suggestions=oneriler,
+        key="weather_location_search"
+    )
+
+with st.expander(ui["saved_locations"], expanded=False):
+    kayitli_konumlar = []
+    kayitli_anahtarlar = set()
+    for konum in st.session_state.favori_konumlar + st.session_state.son_konumlar:
+        anahtar = _konum_anahtari(konum)
+        if anahtar not in kayitli_anahtarlar:
+            kayitli_anahtarlar.add(anahtar)
+            kayitli_konumlar.append(konum)
+    if kayitli_konumlar:
+        secili_kayit_index = st.selectbox(
+            ui["choose_location"],
+            options=list(range(len(kayitli_konumlar))),
+            format_func=lambda i: kayitli_konumlar[i]["etiket"],
+            label_visibility="collapsed",
+            key="kayitli_konum_secimi"
+        )
+        kayit_acildi = st.button(ui["open_location"], key="kayitli_konumu_ac")
+        secili_kayit = kayitli_konumlar[secili_kayit_index] if kayit_acildi else None
+    else:
+        st.caption(ui["no_saved"])
+        secili_kayit = None
+
+aktif_konum = st.session_state.aktif_konum_bilgi or {
+    "latitude": 39.9334,
+    "longitude": 32.8597
+}
+with st.expander(ui["map"], expanded=False):
+    st.caption(ui["map_help"])
+    harita_olayi = _MAP_PICKER(
+        latitude=aktif_konum["latitude"],
+        longitude=aktif_konum["longitude"],
+        key="weather_map_picker"
+    )
+
+arama_yeni_olay = bool(
+    arama_olayi
+    and arama_olayi.get("id") != st.session_state.son_arama_olayi_id
+)
+if arama_yeni_olay:
+    st.session_state.son_arama_olayi_id = arama_olayi["id"]
+
+form_gonderildi = arama_yeni_olay and arama_olayi.get("kind") in {"select", "submit"}
+girilen_sehir = arama_olayi.get("query", "") if arama_olayi else ""
+secilen_aday = arama_olayi.get("location") if form_gonderildi and arama_olayi.get("kind") == "select" else None
+
+harita_adi_bulunamadi = False
+harita_yeni_olay = bool(
+    harita_olayi
+    and harita_olayi.get("id") != st.session_state.son_harita_olayi_id
+)
+if harita_yeni_olay:
+    st.session_state.son_harita_olayi_id = harita_olayi["id"]
+    with st.spinner(dp["yukleniyor"].format(sehir=ui["map"])):
+        yer_etiketi = _harita_konum_adini_bul(
+            float(harita_olayi["latitude"]),
+            float(harita_olayi["longitude"]),
+            dp["api_dil"]
+        )
+    harita_adi_bulunamadi = not bool(yer_etiketi)
+    konum_adi = yer_etiketi.get("name", "Haritada seçilen yer")
+    secilen_aday = {
+        "name": konum_adi,
+        "etiket": yer_etiketi.get("etiket", konum_adi),
+        "latitude": harita_olayi["latitude"],
+        "longitude": harita_olayi["longitude"],
+        "elevation": 0,
+        "country_code": yer_etiketi.get("country_code", "")
+    }
+    girilen_sehir = secilen_aday["etiket"]
+    form_gonderildi = True
+elif secili_kayit:
+    secilen_aday = secili_kayit
+    girilen_sehir = secilen_aday["name"]
+    form_gonderildi = True
+
+dil_degisti = (secili_dil != st.session_state.son_dil)
+if dil_degisti:
+    st.session_state.son_dil = secili_dil
+    st.session_state.son_analiz = ""
+    st.session_state.aktif_ses_dili = _ses_dili_kodu(secili_dil)
+    st.session_state.ses_yanit_lang = _ses_dili_kodu(secili_dil)
+    st.session_state.ses_yanit_metni = ""
+    st.session_state.ses_yanit_audio_b64 = ""
+    st.session_state.ses_gecmisi = []
+
+# --- ARAMA & STRICT DOĞRULAMA AKIŞI ---
+hata_mesaji = None
+hedef_sorgu = None
+
+if form_gonderildi and secilen_aday:
+    hedef_sorgu = secilen_aday["name"]
+elif form_gonderildi and (girilen_sehir or "").strip():
+    hedef_sorgu = girilen_sehir.split(",")[0].strip()
+elif (
+    st.session_state.son_veri is None
+    and st.session_state.aktif_konum_bilgi
+    and not (arama_olayi and arama_olayi.get("kind") == "typing")
+):
+    hedef_sorgu = "__DIL_YENILE__"
+elif (
+    st.session_state.son_veri is None
+    and not hata_mesaji
+    and not (arama_olayi and arama_olayi.get("kind") == "typing")
+):
+    hedef_sorgu = "Ankara"
+elif dil_degisti and st.session_state.aktif_konum_bilgi:
+    hedef_sorgu = "__DIL_YENILE__"
+
+if hedef_sorgu == "__DIL_YENILE__" and st.session_state.aktif_konum_bilgi:
+    ak = st.session_state.aktif_konum_bilgi
+    with st.spinner(dp["yukleniyor"].format(sehir=ak["etiket"])):
+        st.session_state.son_veri = _paralel_veri_cek_koordinat(
+            ak["latitude"], ak["longitude"], ak["etiket"], ak["elevation"], secili_dil,
+            ak.get("country_code", "")
+        )
+elif hedef_sorgu:
+    with st.spinner(dp["yukleniyor"].format(sehir=hedef_sorgu)):
+        adaylar = [secilen_aday] if secilen_aday else _strict_konum_bul(hedef_sorgu, dp["api_dil"])
+        if adaylar:
+            en_uygun = adaylar[0]
+            st.session_state.aktif_konum_bilgi = en_uygun
+            st.session_state.son_sorgu = hedef_sorgu
+            st.session_state.son_analiz = ""
+            st.session_state.son_veri = _paralel_veri_cek_koordinat(
+                float(en_uygun["latitude"]),
+                float(en_uygun["longitude"]),
+                en_uygun["etiket"],
+                float(en_uygun.get("elevation", 0)),
+                secili_dil,
+                en_uygun.get("country_code", "")
+            )
+            st.session_state.son_konumlar = _konumu_listeye_ekle(
+                en_uygun,
+                st.session_state.son_konumlar,
+                6
+            )
+            hata_mesaji = None
+        else:
+            st.session_state.son_veri = None
+            st.session_state.son_analiz = ""
+            hata_mesaji = dp["hatali_bolge"].format(sehir=hedef_sorgu)
+
+if OTOMATIK_YENILEME_SAYACI > st.session_state.son_otomatik_yenileme_sayaci:
+    st.session_state.son_otomatik_yenileme_sayaci = OTOMATIK_YENILEME_SAYACI
+    ak = st.session_state.aktif_konum_bilgi
+    if ak and not hedef_sorgu and not (arama_olayi and arama_olayi.get("kind") == "typing"):
+        with st.spinner(dp["yukleniyor"].format(sehir=ak["etiket"])):
+            st.session_state.son_veri = _paralel_veri_cek_koordinat(
+                ak["latitude"], ak["longitude"], ak["etiket"], ak["elevation"], secili_dil,
+                ak.get("country_code", "")
+            )
+
+# --- SESLİ ARAMA OLAY İŞLEME (Canlı Web Speech + Yedek Ses Kaydı) ---
+ses_olayi = st.session_state.get("atmos_voice_call_widget")
+if ses_olayi and ses_olayi.get("id") != st.session_state.son_ses_olayi_id:
+    st.session_state.son_ses_olayi_id = ses_olayi["id"]
+    olay_turu = ses_olayi.get("kind")
+    if olay_turu == "utterance":
+        kullanici_sozu = (ses_olayi.get("text") or "").strip()
+        with st.spinner(ui["voice_thinking"]):
+            sonuc = _sesli_ajan_yanitla(
+                kullanici_sozu,
+                st.session_state.son_veri,
+                st.session_state.ses_gecmisi,
+                secili_dil,
+                dp,
+                ui,
+                aktif_bcp47=ses_olayi.get("lang") or st.session_state.aktif_ses_dili
+            )
+        if sonuc.get("new_data") and sonuc.get("new_location"):
+            st.session_state.son_veri = sonuc["new_data"]
+            st.session_state.aktif_konum_bilgi = sonuc["new_location"]
+            st.session_state.son_sorgu = sonuc["new_location"]["name"]
+            st.session_state.son_analiz = ""
+            st.session_state.son_konumlar = _konumu_listeye_ekle(
+                sonuc["new_location"],
+                st.session_state.son_konumlar,
+                6
+            )
+        yeni_ses_kodu = sonuc.get("reply_lang") or st.session_state.aktif_ses_dili
+        st.session_state.aktif_ses_dili = yeni_ses_kodu
+        st.session_state.ses_gecmisi.append({"role": "caller", "text": kullanici_sozu})
+        st.session_state.ses_gecmisi.append({"role": "assistant", "text": sonuc["reply"]})
+        st.session_state.ses_gecmisi = st.session_state.ses_gecmisi[-10:]
+        st.session_state.ses_yanit_id = f"r-{time.time_ns()}"
+        st.session_state.ses_yanit_metni = sonuc["reply"]
+        st.session_state.ses_yanit_audio_b64 = sonuc.get("audio_b64", "")
+        st.session_state.ses_yanit_audio_mime = sonuc.get("audio_mime", "audio/wav")
+        st.session_state.ses_yanit_lang = yeni_ses_kodu
+        st.session_state.ses_yanit_call_id = ses_olayi.get("call_id", "")
+        st.session_state.ses_yanit_end_call = bool(sonuc.get("end_call", False))
+        st.session_state.ses_disarida_oku = False
+    elif olay_turu == "tts_request":
+        istek_metin = (ses_olayi.get("text") or "").strip()
+        istek_lang = (ses_olayi.get("lang") or st.session_state.aktif_ses_dili).strip()
+        istek_dil_ad = _bcp47_dil_adi(istek_lang, secili_dil)
+        istek_dp = _dil_paketi_getir(istek_dil_ad)
+        with st.spinner(ui["voice_thinking"]):
+            audio_b64, audio_mime = _ses_sentezle_gemini(istek_metin, istek_dp["prompt_dil"])
+        st.session_state.ses_yanit_id = f"t-{time.time_ns()}"
+        st.session_state.ses_yanit_metni = istek_metin
+        st.session_state.ses_yanit_audio_b64 = audio_b64
+        st.session_state.ses_yanit_audio_mime = audio_mime or "audio/wav"
+        st.session_state.ses_yanit_lang = istek_lang
+        st.session_state.ses_yanit_call_id = ses_olayi.get("call_id", "")
+        st.session_state.ses_yanit_end_call = False
+        st.session_state.ses_disarida_oku = (ses_olayi.get("mode") != "call")
+    elif olay_turu == "call_end":
+        st.session_state.ses_gecmisi = []
+        st.session_state.ses_yanit_call_id = ""
+        st.session_state.ses_yanit_end_call = False
+        st.session_state.ses_yanit_audio_b64 = ""
+        st.session_state.ses_disarida_oku = False
+    elif olay_turu == "unsupported":
+        st.session_state.ses_yedek_ac = True
+
+yedek_kayit = st.session_state.get("ses_yedek_kayit")
+if yedek_kayit is not None and hasattr(yedek_kayit, "getvalue"):
+    ses_bayt = yedek_kayit.getvalue()
+    if ses_bayt:
+        kayit_hash = hashlib.sha256(ses_bayt).hexdigest()
+        if kayit_hash != st.session_state.son_ses_kayit_hash:
+            st.session_state.son_ses_kayit_hash = kayit_hash
+            with st.spinner(ui["voice_thinking"]):
+                duyulan = _ses_kaydini_metne_cevir(ses_bayt, secili_dil, dp)
+                if duyulan:
+                    sonuc = _sesli_ajan_yanitla(
+                        duyulan,
+                        st.session_state.son_veri,
+                        st.session_state.ses_gecmisi,
+                        secili_dil,
+                        dp,
+                        ui,
+                        aktif_bcp47=st.session_state.aktif_ses_dili
+                    )
+                    if sonuc.get("new_data") and sonuc.get("new_location"):
+                        st.session_state.son_veri = sonuc["new_data"]
+                        st.session_state.aktif_konum_bilgi = sonuc["new_location"]
+                        st.session_state.son_sorgu = sonuc["new_location"]["name"]
+                        st.session_state.son_analiz = ""
+                        st.session_state.son_konumlar = _konumu_listeye_ekle(
+                            sonuc["new_location"],
+                            st.session_state.son_konumlar,
+                            6
+                        )
+                    yeni_ses_kodu = sonuc.get("reply_lang") or st.session_state.aktif_ses_dili
+                    st.session_state.aktif_ses_dili = yeni_ses_kodu
+                    st.session_state.ses_gecmisi.append({"role": "caller", "text": duyulan})
+                    st.session_state.ses_gecmisi.append({"role": "assistant", "text": sonuc["reply"]})
+                    st.session_state.ses_gecmisi = st.session_state.ses_gecmisi[-10:]
+                    st.session_state.ses_yanit_id = f"r-{time.time_ns()}"
+                    st.session_state.ses_yanit_metni = sonuc["reply"]
+                    st.session_state.ses_yanit_audio_b64 = sonuc.get("audio_b64", "")
+                    st.session_state.ses_yanit_audio_mime = sonuc.get("audio_mime", "audio/wav")
+                    st.session_state.ses_yanit_lang = yeni_ses_kodu
+                    st.session_state.ses_yanit_call_id = ""
+                    st.session_state.ses_yanit_end_call = False
+                    st.session_state.ses_disarida_oku = True
+                else:
+                    ses_yok_metni = ui["voice_no_speech"]
+                    audio_b64, audio_mime = _ses_sentezle_gemini(ses_yok_metni, dp["prompt_dil"])
+                    st.session_state.ses_yanit_id = f"r-{time.time_ns()}"
+                    st.session_state.ses_yanit_metni = ses_yok_metni
+                    st.session_state.ses_yanit_audio_b64 = audio_b64
+                    st.session_state.ses_yanit_audio_mime = audio_mime or "audio/wav"
+                    st.session_state.ses_yanit_lang = st.session_state.aktif_ses_dili
+                    st.session_state.ses_yanit_call_id = ""
+                    st.session_state.ses_yanit_end_call = False
+                    st.session_state.ses_disarida_oku = True
+
+# --- AKTİF TEMAYI UYGULA ---
+v = st.session_state.son_veri
+aktif_tema = v["tema"] if v else "sun"
+is_day = bool(v.get("is_day", True)) if v else True
+_editorial_atmosfer_uygula(aktif_tema, rtl=(secili_dil in RTL_DILLER), is_day=is_day)
+
+if hata_mesaji:
+    st.error(hata_mesaji)
+if harita_adi_bulunamadi:
+    st.warning(ui["location_unknown"])
+
+# --- SESLİ ARAMA & SESLİ DİNLEME PANELİ ---
+sehir_selam = str(v["tam_ad"]).split(",")[0].strip() if v else st.session_state.son_sorgu
+secili_ses_kodu = _ses_dili_kodu(secili_dil)
+selam_metni = _sesli_selam_olustur(sehir_selam, secili_dil, dp)
+ozet_metni = _hava_ozet_sesli(v, dp, ui, secili_dil) if v else selam_metni
+_ses_temalari = {
+    "sun": {"card": "rgba(255, 255, 255, 0.70)", "card_strong": "rgba(255, 255, 255, 0.88)", "ink": "#291d12", "muted": "rgba(41, 29, 18, 0.72)", "line": "rgba(41, 29, 18, 0.14)", "pri": "#291d12", "pri_ink": "#ffffff", "dark": False},
+    "cloud": {"card": "rgba(255, 255, 255, 0.72)", "card_strong": "rgba(255, 255, 255, 0.88)", "ink": "#0f172a", "muted": "rgba(15, 23, 42, 0.74)", "line": "rgba(15, 23, 42, 0.14)", "pri": "#0f172a", "pri_ink": "#ffffff", "dark": False},
+    "snow": {"card": "rgba(255, 255, 255, 0.76)", "card_strong": "rgba(255, 255, 255, 0.90)", "ink": "#0f2336", "muted": "rgba(15, 35, 54, 0.72)", "line": "rgba(15, 35, 54, 0.14)", "pri": "#0f2336", "pri_ink": "#ffffff", "dark": False},
+    "rain": {"card": "rgba(15, 23, 42, 0.70)", "card_strong": "rgba(15, 23, 42, 0.88)", "ink": "#f8fafc", "muted": "rgba(248, 250, 252, 0.74)", "line": "rgba(255, 255, 255, 0.18)", "pri": "#38bdf8", "pri_ink": "#090d16", "dark": True},
+    "night": {"card": "rgba(30, 41, 59, 0.80)", "card_strong": "rgba(15, 23, 42, 0.90)", "ink": "#f1f5f9", "muted": "rgba(226, 232, 240, 0.76)", "line": "rgba(226, 232, 240, 0.20)", "pri": "#fbbf24", "pri_ink": "#172033", "dark": True},
+}
+aktif_ses_temasi = _ses_temalari["night"] if not is_day else _ses_temalari.get(aktif_tema, _ses_temalari["sun"])
+_VOICE_CALL(
+    theme=aktif_ses_temasi,
+    speech_lang=secili_ses_kodu,
+    use_server_tts=bool(API_KEY),
+    rtl=(secili_dil in RTL_DILLER),
+    greeting_text=selam_metni,
+    summary_text=ozet_metni,
+    lbl_assistant_title=ui["voice_assistant_title"],
+    lbl_assistant_sub=ui["voice_assistant_sub"],
+    lbl_call=ui["voice_call"],
+    lbl_listen=ui["voice_listen"],
+    lbl_stop=ui["voice_stop"],
+    lbl_hangup=ui["voice_hangup"],
+    lbl_mute=ui["voice_mute"],
+    lbl_unmute=ui["voice_unmute"],
+    lbl_muted=ui["voice_muted"],
+    lbl_replay=ui["voice_replay"],
+    lbl_listening=ui["voice_listening"],
+    lbl_thinking=ui["voice_thinking"],
+    lbl_speaking=ui["voice_speaking"],
+    lbl_tap_speak=ui["voice_tap_speak"],
+    lbl_mic_blocked=ui["voice_mic_blocked"],
+    lbl_no_speech=ui["voice_no_speech"],
+    lbl_mic_error=ui["voice_mic_error"],
+    lbl_unsupported=ui["voice_unsupported"],
+    reply_id=st.session_state.ses_yanit_id,
+    reply_text=st.session_state.ses_yanit_metni,
+    reply_audio_b64=st.session_state.ses_yanit_audio_b64,
+    reply_audio_mime=st.session_state.ses_yanit_audio_mime,
+    reply_lang=st.session_state.ses_yanit_lang,
+    reply_call_id=st.session_state.ses_yanit_call_id,
+    end_call=st.session_state.ses_yanit_end_call,
+    speak_outside_call=st.session_state.ses_disarida_oku,
+    key="atmos_voice_call_widget"
+)
+if st.session_state.ses_yedek_ac:
+    with st.expander(f"🎙️ {ui['voice_fallback_title']}", expanded=True):
+        st.caption(ui["voice_fallback_help"])
+        st.audio_input(ui["voice_fallback_title"], label_visibility="collapsed", key="ses_yedek_kayit")
+
+# --- ANA EKRAN YERLEŞİMİ ---
+if v:
+    ikon_temasi = _gunduz_gece_temasi(aktif_tema, is_day)
+    durum_etiket = dp["durum"].get(ikon_temasi, "Açık")
+    tarih_metni = f"{datetime.now().strftime('%d.%m.%Y')} • {dp['yerel_saat_etiket']}: {v['yerel_saat']} • {dp['canli_telemetri']}"
+
+    hero_sol, hero_sag = st.columns([1.15, 1])
+
+    with hero_sol:
+        st.markdown(f"""
+        <div class="ed-city">{v['tam_ad']}</div>
+        <div class="ed-date">{tarih_metni}</div>
+        <div class="ed-temp">{v['sicaklik']}<span class="deg">°</span></div>
+        <div class="ed-cond">{_tema_ikon_svg(ikon_temasi, 34)} <span>{durum_etiket}</span></div>
+        <div class="ed-hilo">{dp['en_yuksek_dusuk'].format(hi=v['hi'], lo=v['lo'], basinc=v['basinc'])}</div>
+        """, unsafe_allow_html=True)
+        konum = st.session_state.aktif_konum_bilgi
+        konum_anahtari = _konum_anahtari(konum)
+        favoride = any(_konum_anahtari(item) == konum_anahtari for item in st.session_state.favori_konumlar)
+        if st.button(
+            ui["favorite_remove"] if favoride else ui["favorite_add"],
+            key="toggle_current_favorite"
+        ):
+            if favoride:
+                st.session_state.favori_konumlar = [
+                    item for item in st.session_state.favori_konumlar
+                    if _konum_anahtari(item) != konum_anahtari
+                ]
+            else:
+                st.session_state.favori_konumlar = _konumu_listeye_ekle(
+                    konum,
+                    st.session_state.favori_konumlar,
+                    20
+                )
+            st.rerun()
+
+    with hero_sag:
+        m1, m2 = st.columns(2)
+        with m1:
+            st.markdown(f'<div class="ed-metric"><div class="k">{dp["hissedilen"]}</div><div class="v">{v["hissedilen"]}°</div></div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="ed-metric"><div class="k">{dp["ruzgar"]} ({v["ruzgar_yon"]})</div><div class="v">{v["ruzgar"]} km/s</div></div>', unsafe_allow_html=True)
+        with m2:
+            st.markdown(f'<div class="ed-metric"><div class="k">{dp["nem"]}</div><div class="v">%{v["nem"]}</div></div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="ed-metric"><div class="k">{dp["hava_kalitesi"]}</div><div class="v">{v["pm25"]} <span style="font-size:13px;opacity:0.75;">µg/m³</span></div></div>', unsafe_allow_html=True)
+
+    st.caption(f"{ui['source']}: {v['veri_kaynagi']} · {ui['updated']}: {v['guncelleme_zamani']}")
+    uyarilar = _saatlik_uyarilar(v["saatlik"], aktif_tema)
+    if uyarilar["rain"] or uyarilar["rain_now"]:
+        rain_labels = ([ui["now"]] if uyarilar["rain_now"] else []) + uyarilar["rain"]
+        rain_message = f"{ui['rain_alert']}: {', '.join(rain_labels)}"
+        st.markdown(
+            f'<div class="ed-weather-alert ed-weather-alert-rain" role="alert">{escape(rain_message)}</div>',
+            unsafe_allow_html=True,
+        )
+    if uyarilar["snow"] or uyarilar["snow_now"]:
+        snow_labels = ([ui["now"]] if uyarilar["snow_now"] else []) + uyarilar["snow"]
+        snow_message = f"{ui['snow_alert']}: {', '.join(snow_labels)}"
+        st.markdown(
+            f'<div class="ed-weather-alert ed-weather-alert-snow" role="status">{escape(snow_message)}</div>',
+            unsafe_allow_html=True,
+        )
+    if not any((uyarilar["rain"], uyarilar["rain_now"], uyarilar["snow"], uyarilar["snow_now"])):
+        st.caption(ui["no_alert"])
+
+    if len(v["gunluk"]) > 1:
+        yarin = v["gunluk"][1]
+        best_window = _en_iyi_disari_penceresi(v.get("yarin_saatlik", []))
+        if best_window:
+            saat_araligi = f"{best_window['baslangic']}–{best_window['bitis']}"
+            advice_template = ui["outdoor_advice"] if best_window["uygun"] else ui["caution_advice"]
+            advice_text = advice_template.format(
+                hours=saat_araligi,
+                rain=best_window["yagis"],
+                wind=best_window["ruzgar"]
+            )
+            extra_tips = []
+            if best_window["yagis"] >= 40:
+                extra_tips.append(ui["umbrella_tip"])
+            if best_window["ruzgar"] >= 35:
+                extra_tips.append(ui["wind_tip"])
+            if best_window["hissedilen"] <= 8:
+                extra_tips.append(ui["cold_tip"])
+            elif best_window["hissedilen"] >= 27:
+                extra_tips.append(ui["heat_tip"])
+            if not extra_tips:
+                extra_tips.append(ui["mild_tip"])
+            advice_text += "".join(extra_tips)
+            advice_class = "" if best_window["uygun"] else " caution"
+            advice_time = f'<div class="ed-report-recommendation-time">{escape(saat_araligi)}</div>'
+        else:
+            advice_text = ui["advice_unavailable"]
+            advice_class = " caution"
+            advice_time = ""
+
+        st.markdown(
+            f"""
+            <div class="ed-tomorrow-report">
+                <div class="ed-report-head">
+                    <div>
+                        <div class="ed-report-eyebrow">{escape(ui['tomorrow_report'])}</div>
+                        <div class="ed-report-location">{escape(v['tam_ad'])}</div>
+                    </div>
+                    <div class="ed-report-date">
+                        <span>{escape(str(yarin['tarih']))}</span>
+                        <small>{escape(ui['tomorrow'])}</small>
+                    </div>
+                </div>
+                <div class="ed-report-main">
+                    <div class="ed-report-condition">
+                        {_tema_ikon_svg(yarin['tema'], 42)}
+                        <span>{escape(str(yarin['durum']))}</span>
+                    </div>
+                    <div class="ed-report-temperature">
+                        <span class="ed-report-label">{escape(ui['temperature_range'])}</span>
+                        <div class="ed-report-temps">
+                            <div class="ed-report-temp-card">
+                                <span class="ed-report-temp-label">&#8595; {escape(ui['minimum'])}</span>
+                                <strong class="ed-report-temp-value low">{escape(str(yarin['min']))}°C</strong>
+                            </div>
+                            <div class="ed-report-temp-card">
+                                <span class="ed-report-temp-label">&#8593; {escape(ui['maximum'])}</span>
+                                <strong class="ed-report-temp-value high">{escape(str(yarin['max']))}°C</strong>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="ed-report-metrics">
+                    <div class="ed-report-metric">
+                        <span>{escape(ui['precipitation_chance'])}</span>
+                        <strong>%{escape(str(yarin['yagis']))}</strong>
+                    </div>
+                    <div class="ed-report-metric">
+                        <span>{escape(dp['kolon_ruzgar'])}</span>
+                        <strong>{escape(str(yarin['ruzgar']))} km/s</strong>
+                    </div>
+                </div>
+                <div class="ed-report-recommendation{advice_class}">
+                    <div class="ed-report-recommendation-title">{escape(ui['best_hours'])}</div>
+                    {advice_time}
+                    <div class="ed-report-recommendation-text">{escape(advice_text)}</div>
+                </div>
+                <div class="ed-report-footnote">
+                    {escape(ui['report_location_hint'])} {escape(ui['report_delivery_hint'])}
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+
+    # --- SAATLİK ŞERİT ---
+    saat_kartlari = "".join([
+        f'<div class="ed-hr"><div class="h">{s["saat"]}</div>{_tema_ikon_svg(s["tema"], 26)}<div class="t">{s["sicaklik"]}°</div></div>'
+        for s in v["saatlik"]
+    ])
+    st.markdown(f"""
+    <div class="ed-panel">
+        <div class="ed-panel-title">{dp["saatlik_serit_baslik"]}</div>
+        <div class="ed-hours">{saat_kartlari}</div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    # --- 7 GÜNLÜK NET TAHMİN TABLOSU & SAATLİK DETAYLI TELEMETRİ ---
+    alt_sol, alt_sag = st.columns([1.15, 1])
+    with alt_sol:
+        gun_satirlari = "".join([
+            f'<div class="ed-d7-row">'
+            f'<div><div class="ed-d7-day">{g["gun"]}</div><div class="ed-d7-date">{g["tarih"]}</div></div>'
+            f'<div class="ed-d7-cond">{_tema_ikon_svg(g["tema"], 20)}<span>{g["durum"]}</span></div>'
+            f'<span class="ed-lo-val">{g["min"]}°</span>'
+            f'<span class="ed-hi-val">{g["max"]}°</span>'
+            f'<span>%{g["yagis"]}</span>'
+            f'<span>{g["ruzgar"]} km/s</span>'
+            f'</div>'
+            for g in v["gunluk"]
+        ])
+        st.markdown(f"""
+        <div class="ed-panel">
+            <div class="ed-panel-title">{dp["gunluk_tablo_baslik"]}</div>
+            <div class="ed-d7-header">
+                <span>{dp["kolon_gun"]}</span>
+                <span>{dp["kolon_durum"]}</span>
+                <span>{dp["kolon_min"]}</span>
+                <span>{dp["kolon_maks"]}</span>
+                <span>{dp["kolon_yagis"]}</span>
+                <span>{dp["kolon_ruzgar"]}</span>
+            </div>
+            {gun_satirlari}
+        </div>
+        """, unsafe_allow_html=True)
+
+    with alt_sag:
+        deger_satirlari = "".join([
+            f'<div class="ed-val-row">'
+            f'<span>{s["saat"]}</span>'
+            f'{_tema_ikon_svg(s["tema"], 20)}'
+            f'<span class="ed-val-bold">{s["sicaklik"]}°</span>'
+            f'<span>{s["hissedilen"]}°</span>'
+            f'<span>%{s["yagis"]}</span>'
+            f'<span>{s["ruzgar"]} km/s</span>'
+            f'</div>'
+            for s in v["saatlik"][:7]
+        ])
+        st.markdown(f"""
+        <div class="ed-panel">
+            <div class="ed-panel-title">{dp["saatlik_tablo_baslik"]}</div>
+            <div class="ed-val-header">
+                <span>{dp["kolon_saat"]}</span>
+                <span>{dp["kolon_hava"]}</span>
+                <span>{dp["kolon_sic"]}</span>
+                <span>{dp["kolon_his"]}</span>
+                <span>{dp["kolon_yagis"]}</span>
+                <span>{dp["kolon_ruzgar"]}</span>
+            </div>
+            {deger_satirlari}
+        </div>
+        """, unsafe_allow_html=True)
+
+    # --- GEMINI AI SİNOPTİK AJAN BRİFİNGİ & UYDU HARİTASI ---
+    ai_col, map_col = st.columns([1.6, 1])
+    with ai_col:
+        st.markdown(f'<div class="ed-panel"><div class="ed-panel-title">{dp["brifing_baslik"]} • {st.session_state.aktif_model}</div>', unsafe_allow_html=True)
+        ai_alani = st.empty()
+        if not st.session_state.son_analiz:
+            st.session_state.son_analiz = _yapay_zeka_sinoptik_brifing(v["metin_rapor"], v["tam_ad"], ai_alani, dp)
+        else:
+            ai_alani.markdown(st.session_state.son_analiz)
+        st.markdown('</div>', unsafe_allow_html=True)
+
+    with map_col:
+        st.markdown(f'<div class="ed-panel"><div class="ed-panel-title">{dp["harita_baslik"]}</div>', unsafe_allow_html=True)
+        harita_df = pd.DataFrame({"lat": [v["enlem"]], "lon": [v["boylam"]]})
+        st.map(harita_df, zoom=9, height=260)
+        st.markdown('</div>', unsafe_allow_html=True)
+
+    # --- İNTERAKTİF ANALİZ GRAFİĞİ PANELİ ---
+    st.markdown("<br>", unsafe_allow_html=True)
+    tab_saatlik, tab_haftalik = st.tabs([dp["sekme_18s"], dp["sekme_7g"]])
+    with tab_saatlik:
+        st.plotly_chart(_saatlik_analiz_grafigi(v["saatlik"], aktif_tema, dp), use_container_width=True, config={"displayModeBar": False})
+    with tab_haftalik:
+        st.plotly_chart(_haftalik_analiz_grafigi(v["gunluk"], aktif_tema, dp), use_container_width=True, config={"displayModeBar": False})
+
+    karsilastirma_konumlari = []
+    karsilastirma_anahtarlari = set()
+    olasi_konumlar = [st.session_state.aktif_konum_bilgi]
+    olasi_konumlar.extend(st.session_state.favori_konumlar)
+    olasi_konumlar.extend(st.session_state.son_konumlar)
+    for konum in olasi_konumlar:
+        if not konum:
+            continue
+        anahtar = _konum_anahtari(konum)
+        if anahtar in karsilastirma_anahtarlari:
+            continue
+        karsilastirma_anahtarlari.add(anahtar)
+        karsilastirma_konumlari.append(
+            (konum["etiket"], float(konum["latitude"]), float(konum["longitude"]))
+        )
+
+    with st.expander(ui["compare"], expanded=False):
+        st.caption(ui["compare_help"])
+        secili_karsilastirma = st.multiselect(
+            ui["choose_location"],
+            options=karsilastirma_konumlari,
+            default=karsilastirma_konumlari[:1],
+            format_func=lambda konum: konum[0],
+            max_selections=3,
+            key="karsilastirma_konumlari"
+        )
+        if len(secili_karsilastirma) >= 2:
+            karsilastirma_df = pd.DataFrame(
+                _karsilastirma_verisi(tuple(secili_karsilastirma))
+            )
+            karsilastirma_df = karsilastirma_df.rename(columns={
+                "location": ui["location"],
+                "temperature": f"{ui['temperature']} (°C)",
+                "minimum": ui["minimum"],
+                "maximum": ui["maximum"],
+                "humidity": f"{ui['humidity']} (%)",
+                "wind": f"{ui['wind']} (km/h)",
+                "precipitation": ui["precipitation"],
+                "weather_code": ui["weather_code"],
+                "error": ui["error"],
+            })
+            st.dataframe(karsilastirma_df, hide_index=True, use_container_width=True)
+
+if not st.session_state.ses_yedek_ac:
+    with st.expander(f"🎙️ {ui['voice_fallback_title']}", expanded=False):
+        st.caption(ui["voice_fallback_help"])
+        st.audio_input(ui["voice_fallback_title"], label_visibility="collapsed", key="ses_yedek_kayit")
