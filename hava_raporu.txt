@@ -1,1 +1,0 @@
-Ankara'nın sıcaklığı: 3°C, İstanbul'un sıcaklığı: 9°C. Sıcaklıkların çarpımı: 27
