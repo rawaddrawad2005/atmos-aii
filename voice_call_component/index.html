@@ -606,13 +606,16 @@
     let currentAudio = null;
     let speechWatchdog = null;
     let ttsWaitTimer = null;
+    let pendingServerTtsRequestId = null;
     let retryTimer = null;
     let callStartMs = 0;
     let timerInterval = null;
     let audioCtx = null;
     let micStream = null;
+    let micSource = null;
     let analyser = null;
     let meterRaf = null;
+    let micMonitorToken = 0;
     let reportedUnsupported = false;
 
     function sendValue(value) {
@@ -719,15 +722,58 @@
       }
     }
 
-    function startMicMeter() {
-      // Intentionally no separate getUserMedia stream here:
-      // holding a second mic stream conflicts with SpeechRecognition on Windows Chrome/Edge.
+    function startMicMeter(onBargeIn) {
+      if (!callActive || muted || !speaking || !audioCtx || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+      if (typeof onBargeIn !== "function") return;
+      const monitorToken = ++micMonitorToken;
+      navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      }).then(stream => {
+        if (monitorToken !== micMonitorToken || !callActive || !speaking) {
+          stream.getTracks().forEach(track => track.stop());
+          return;
+        }
+        micStream = stream;
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        micSource = audioCtx.createMediaStreamSource(stream);
+        micSource.connect(analyser);
+
+        const samples = new Uint8Array(analyser.fftSize);
+        const startedAt = Date.now();
+        let loudFrames = 0;
+        const monitor = () => {
+          if (monitorToken !== micMonitorToken || !callActive || !speaking || !analyser) return;
+          analyser.getByteTimeDomainData(samples);
+          let energy = 0;
+          for (let i = 0; i < samples.length; i++) {
+            const sample = (samples[i] - 128) / 128;
+            energy += sample * sample;
+          }
+          const rms = Math.sqrt(energy / samples.length);
+          loudFrames = Date.now() - startedAt > 220 && rms > 0.045 ? loudFrames + 1 : 0;
+          if (loudFrames >= 5) {
+            stopMicMeter();
+            onBargeIn();
+            return;
+          }
+          meterRaf = requestAnimationFrame(monitor);
+        };
+        monitor();
+      }).catch(error => {
+        if (monitorToken === micMonitorToken) console.warn("Voice interruption monitor unavailable:", error);
+      });
     }
 
     function stopMicMeter() {
+      micMonitorToken++;
       if (meterRaf) {
         try { cancelAnimationFrame(meterRaf); } catch (e) {}
         meterRaf = null;
+      }
+      if (micSource) {
+        try { micSource.disconnect(); } catch (e) {}
+        micSource = null;
       }
       if (micStream) {
         try { micStream.getTracks().forEach(t => t.stop()); } catch (e) {}
@@ -762,6 +808,7 @@
     }
 
     function stopSpeaking() {
+      stopMicMeter();
       if (speechWatchdog) {
         clearTimeout(speechWatchdog);
         speechWatchdog = null;
@@ -821,6 +868,7 @@
         }
         currentAudio = null;
         speaking = false;
+        stopMicMeter();
         if (onDone) onDone();
       };
 
@@ -836,6 +884,7 @@
         };
         speechWatchdog = setTimeout(finish, 48000);
         const playPromise = audio.play();
+        startMicMeter(interruptForCaller);
         if (playPromise && playPromise.catch) {
           playPromise.catch(() => {
             currentAudio = null;
@@ -864,7 +913,7 @@
 
       const utt = new SpeechSynthesisUtterance(clean);
       utt.lang = langCode;
-      utt.rate = 0.96;
+      utt.rate = 1.12;
       utt.pitch = 1.0;
       const best = pickBestVoice(langCode);
       if (best) utt.voice = best;
@@ -882,6 +931,7 @@
         }
         speaking = false;
         currentUtterance = null;
+        stopMicMeter();
         if (onDone) onDone();
       };
 
@@ -896,6 +946,7 @@
         window.speechSynthesis.speak(utt);
         // Safari/Chrome resume nudge
         if (window.speechSynthesis.paused) window.speechSynthesis.resume();
+        startMicMeter(interruptForCaller);
       } catch (e) {
         finish();
       }
@@ -912,17 +963,18 @@
         ? (window.speechSynthesis.getVoices() || [])
         : [];
       const hasLocalVoice = Boolean(pickBestVoice(langCode));
-      // Only wait for server TTS when voices are loaded and this language is truly missing locally.
-      // Never block the call forever if Python is slow or TTS is unavailable!
-      if (voices.length > 0 && !hasLocalVoice && args.use_server_tts !== false) {
+      const preferServer = args.prefer_server_tts === true;
+      if (args.use_server_tts !== false && (preferServer || (voices.length > 0 && !hasLocalVoice))) {
         clearTimers();
         const requestMode = mode || "listen";
+        const requestId = `${Date.now()}-${Math.random()}`;
+        pendingServerTtsRequestId = requestId;
         if (requestMode === "call") {
           waitingReply = true;
           setCallState("thinking", args.lbl_thinking || "...");
         }
         sendValue({
-          id: `${Date.now()}-${Math.random()}`,
+          id: requestId,
           kind: "tts_request",
           call_id: requestMode === "call" ? callId : "",
           mode: requestMode,
@@ -931,6 +983,8 @@
         });
         ttsWaitTimer = setTimeout(() => {
           ttsWaitTimer = null;
+          if (pendingServerTtsRequestId !== requestId) return;
+          pendingServerTtsRequestId = null;
           if (requestMode === "call" && callActive && waitingReply) {
             waitingReply = false;
             speakText(clean, onDone, langCode);
@@ -940,6 +994,7 @@
         }, 5500);
         return;
       }
+      pendingServerTtsRequestId = null;
       speakText(clean, onDone, langCode);
     }
 
@@ -966,6 +1021,7 @@
       recognition.maxAlternatives = 1;
 
       let finalTranscript = "";
+      let latestInterimTranscript = "";
       let heardAny = false;
 
       recognition.onstart = () => {
@@ -984,6 +1040,7 @@
             interim += piece;
           }
         }
+        latestInterimTranscript = interim;
         const preview = (finalTranscript + interim).trim();
         if (preview) {
           heardAny = true;
@@ -1014,7 +1071,7 @@
 
       recognition.onend = () => {
         listening = false;
-        const text = finalTranscript.trim();
+        const text = finalTranscript.trim() || latestInterimTranscript.trim();
         if (!callActive || muted || waitingReply || speaking) return;
         if (text) {
           silenceCount = 0;
@@ -1085,6 +1142,7 @@
       muted = false;
       waitingReply = false;
       pendingEndAfterSpeak = false;
+      pendingServerTtsRequestId = null;
       silenceCount = 0;
       userSaid.textContent = "";
       muteBtn.classList.remove("muted");
@@ -1094,8 +1152,6 @@
       callCard.classList.add("open");
       startTimer();
       playConnectChime();
-      startMicMeter();
-
       activeSpeechLang = args.speech_lang || activeSpeechLang || "en-US";
       updateLangBadge(activeSpeechLang);
       const greeting = args.greeting_text || "Hello! I am Atmos, your voice weather assistant. How can I help you?";
@@ -1124,6 +1180,7 @@
       pendingEndAfterSpeak = false;
       listening = false;
       speaking = false;
+      pendingServerTtsRequestId = null;
       callId = null;
 
       callCard.classList.remove("open");
@@ -1161,10 +1218,12 @@
       muteLabel.textContent = muted ? (args.lbl_unmute || "Aç") : (args.lbl_mute || "Sessiz");
       if (muted) {
         stopRecognition();
+        stopMicMeter();
         setCallState("muted", args.lbl_muted || "Mikrofon kapalı");
       } else {
         silenceCount = 0;
-        if (!speaking && !waitingReply) startListening();
+        if (speaking) startMicMeter(interruptForCaller);
+        else if (!waitingReply) startListening();
       }
     }
 
@@ -1182,6 +1241,7 @@
       if (!callActive) return;
       ensureAudioCtx();
       clearTimers();
+      pendingServerTtsRequestId = null;
       silenceCount = 0;
       waitingReply = false;
       if (speaking) {
@@ -1195,12 +1255,26 @@
       startListening();
     }
 
+    function interruptForCaller() {
+      if (!callActive || !speaking || muted) return;
+      clearTimers();
+      pendingServerTtsRequestId = null;
+      waitingReply = false;
+      pendingEndAfterSpeak = false;
+      stopSpeaking();
+      startListening();
+    }
+
     function stopListenOnly() {
       listenOnlyPlaying = false;
       listenBtn.classList.remove("playing");
       listenLabel.textContent = args.lbl_listen || "Dinle";
       listenBanner.classList.remove("open");
-      if (!callActive) stopSpeaking();
+      if (!callActive) {
+        clearTimers();
+        pendingServerTtsRequestId = null;
+        stopSpeaking();
+      }
       syncHeight();
     }
 
@@ -1298,6 +1372,12 @@
       const replyLang = args.reply_lang || "";
       if (replyId && replyId !== lastProcessedReplyId && (replyText || replyAudioB64)) {
         lastProcessedReplyId = replyId;
+        const replyRequestId = args.reply_request_id || "";
+        if (replyRequestId && replyRequestId !== pendingServerTtsRequestId) {
+          syncHeight();
+          return;
+        }
+        pendingServerTtsRequestId = null;
         clearTimers();
         if (replyLang) {
           activeSpeechLang = replyLang;

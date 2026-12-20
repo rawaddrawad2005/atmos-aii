@@ -3,4 +3,4 @@ streamlit-autorefresh
 requests
 pandas
 plotly
-google-genai
+google-genai>=2.25.0

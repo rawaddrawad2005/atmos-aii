@@ -1,8 +1,7 @@
 import os
-import io
+import logging
 import re
 import json
-import wave
 import time
 import base64
 import random
@@ -56,8 +55,13 @@ except Exception:
     API_KEY = os.environ.get("GEMINI_API_KEY", "")
 
 client = genai.Client(api_key=API_KEY)
+logger = logging.getLogger(__name__)
+tts_client = genai.Client(
+    api_key=API_KEY,
+    http_options={"api_version": "v1beta"}
+)
 MODELLER = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
-TTS_MODELLER = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts", "gemini-2.5-flash-tts"]
+TTS_MODELLER = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-tts"]
 
 # --- TEMEL DİL SÖZLÜĞÜ + TÜM DÜNYA DİLLERİ ---
 TEMEL_DIL_PAKETLERI = {
@@ -78,7 +82,7 @@ TEMEL_DIL_PAKETLERI = {
         "nem": "Nem Oranı",
         "hava_kalitesi": "Hava Kalitesi (PM2.5)",
         "saatlik_serit_baslik": "Saatlik Atmosfer Akışı (Yerel Saate Göre)",
-        "gunluk_tablo_baslik": "7 Günlük Kesin Meteoroloji Tahmini",
+        "gunluk_tablo_baslik": "7 Günlük Hava Tahmini",
         "kolon_gun": "Gün",
         "kolon_durum": "Durum",
         "kolon_min": "Min",
@@ -96,7 +100,7 @@ TEMEL_DIL_PAKETLERI = {
         "harita_baslik": "İstasyon Uydu Konumu",
         "sekme_18s": "📈 18 Saatlik Analiz",
         "sekme_7g": "📊 7 Günlük Analiz",
-        "grafik_ruzgar": "Rüzgar (km/s)",
+        "grafik_ruzgar": "Rüzgar (km/h)",
         "grafik_sic": "Sıcaklık (°C)",
         "grafik_his": "Hissedilen (°C)",
         "grafik_maks": "Maks (°C)",
@@ -122,7 +126,7 @@ TEMEL_DIL_PAKETLERI = {
         "nem": "Humidity",
         "hava_kalitesi": "Air Quality (PM2.5)",
         "saatlik_serit_baslik": "Hourly Atmospheric Flow (Local Time)",
-        "gunluk_tablo_baslik": "7-Day Precision Weather Forecast",
+        "gunluk_tablo_baslik": "7-Day Weather Forecast",
         "kolon_gun": "Day",
         "kolon_durum": "Condition",
         "kolon_min": "Min",
@@ -166,7 +170,7 @@ TEMEL_DIL_PAKETLERI = {
         "nem": "الرطوبة",
         "hava_kalitesi": "جودة الهواء (PM2.5)",
         "saatlik_serit_baslik": "التدفق الجوي بالساعة (حسب التوقيت المحلي)",
-        "gunluk_tablo_baslik": "توقعات الطقس الدقيقة لـ 7 أيام",
+        "gunluk_tablo_baslik": "توقعات الطقس لـ 7 أيام",
         "kolon_gun": "اليوم",
         "kolon_durum": "الحالة",
         "kolon_min": "الصغرى",
@@ -363,8 +367,8 @@ OZELLIK_METINLERI = {
         "report_location_hint": "Rapor, ekranda seçili konum için hazırlanır. Şehir değiştirmek için aramayı veya haritayı kullan.",
         "report_delivery_hint": "Rapor uygulama açıkken görünür; uygulama kapalıyken bildirim gönderilmez.",
         "best_hours": "Dışarı çıkmak için en uygun saatler",
-        "outdoor_advice": "Ben olsam {hours} arasında çıkardım. Yağış ihtimali yaklaşık %{rain}, rüzgâr en fazla {wind} km/s görünüyor. Yine de çıkmadan önce son tahmine göz at.",
-        "caution_advice": "Yarın için çok rahat bir aralık görünmüyor; en sakin seçenek {hours}. Yağış ihtimali yaklaşık %{rain}, rüzgâr en fazla {wind} km/s. Mümkünse planını esnek tut ve çıkmadan önce tahmini kontrol et.",
+        "outdoor_advice": "Ben olsam {hours} arasında çıkardım. Yağış ihtimali yaklaşık %{rain}, rüzgâr en fazla {wind} km/h görünüyor. Yine de çıkmadan önce son tahmine göz at.",
+        "caution_advice": "Yarın için çok rahat bir aralık görünmüyor; en sakin seçenek {hours}. Yağış ihtimali yaklaşık %{rain}, rüzgâr en fazla {wind} km/h. Mümkünse planını esnek tut ve çıkmadan önce tahmini kontrol et.",
         "umbrella_tip": " Şemsiyeni yanına al derim.",
         "wind_tip": " Açık alanlarda rüzgâra dikkat et.",
         "cold_tip": " Üşümemek için kat kat giyin.",
@@ -388,6 +392,7 @@ OZELLIK_METINLERI = {
         "voice_mic_blocked": "Mikrofon kullanılamıyor",
         "voice_greeting": "Merhaba! Ben Atmos sesli hava asistanınız. {sehir} için hava durumunu anlatabilirim ya da başka bir şehir sorabilirsiniz. Sizi dinliyorum.",
         "voice_no_speech": "Sizi duyamadım, tekrar söyleyebilir misiniz?",
+        "voice_transcription_error": "Ses kaydı metne çevrilemedi. Mikrofon iznini, internet bağlantısını ve GEMINI_API_KEY ayarını kontrol edin.",
         "voice_mic_error": "Mikrofon izni kapalı. Tarayıcıdan mikrofon iznini açın veya aşağıdaki yedek ses kaydını kullanın.",
         "voice_unsupported": "Bu tarayıcı canlı ses tanımayı desteklemiyor. Aşağıdaki mikrofon kaydı ile konuşabilirsiniz.",
         "voice_fallback_title": "Mikrofonla sesli soru sor (yedek)",
@@ -455,6 +460,7 @@ OZELLIK_METINLERI = {
         "voice_mic_blocked": "Microphone unavailable",
         "voice_greeting": "Hello! I am Atmos, your voice weather assistant. I can tell you the weather for {sehir}, or you can ask about another city. I am listening.",
         "voice_no_speech": "I could not hear you. Could you say that again?",
+        "voice_transcription_error": "The recording could not be transcribed. Check microphone permission, internet access, and GEMINI_API_KEY.",
         "voice_mic_error": "Microphone permission is blocked. Allow microphone access or use the backup voice recorder below.",
         "voice_unsupported": "This browser does not support live speech recognition. You can use the voice recorder below to talk.",
         "voice_fallback_title": "Ask by voice recording (backup)",
@@ -522,6 +528,7 @@ OZELLIK_METINLERI = {
         "voice_mic_blocked": "الميكروفون غير متاح",
         "voice_greeting": "مرحباً! أنا أتموس، مساعد الطقس الصوتي. يمكنني إخبارك عن طقس {sehir} أو أي مدينة أخرى. تفضل، أنا أستمع.",
         "voice_no_speech": "لم أسمعك، هل يمكنك الإعادة؟",
+        "voice_transcription_error": "ما قدرنا نحوّل التسجيل لنص. تأكد من إذن الميكروفون والإنترنت وإعداد GEMINI_API_KEY.",
         "voice_mic_error": "إذن الميكروفون مغلق. اسمح به في المتصفح أو استخدم التسجيل الصوتي بالأسفل.",
         "voice_unsupported": "هذا المتصفح لا يدعم التعرف المباشر على الصوت. يمكنك التحدث باستخدام التسجيل الصوتي بالأسفل.",
         "voice_fallback_title": "اسأل بالتسجيل الصوتي (بديل)",
@@ -928,6 +935,7 @@ def _tema_ikon_svg(tema: str, boyut: int = 32) -> str:
         return f'<svg width="{boyut}" height="{boyut}" viewBox="0 0 48 48" fill="none"><path d="M14 30h22a8 8 0 0 0 0-16 11 11 0 0 0-21-2A9 9 0 0 0 14 30z" fill="{c}"/><g stroke="{c}" stroke-width="3" stroke-linecap="round"><path d="M18 36l-2 6M26 36l-2 6M34 36l-2 6"/></g></svg>'
     return f'<svg width="{boyut}" height="{boyut}" viewBox="0 0 48 48" fill="none"><path d="M14 30h22a8 8 0 0 0 0-16 11 11 0 0 0-21-2A9 9 0 0 0 14 30z" fill="{c}"/><g fill="{c}"><circle cx="18" cy="38" r="2.5"/><circle cx="26" cy="41" r="2.5"/><circle cx="34" cy="38" r="2.5"/></g></svg>'
 
+@st.cache_data(ttl=900, show_spinner=False)
 def _met_norway_verisi(enlem: float, boylam: float) -> dict:
     url = f"https://api.met.no/weatherapi/locationforecast/2.0/compact?lat={enlem}&lon={boylam}"
     try:
@@ -959,6 +967,7 @@ def _met_norway_verisi(enlem: float, boylam: float) -> dict:
             "durum": f"Baglanti hatasi: {exc}"
         }
 
+@st.cache_data(ttl=540, show_spinner=False)
 def _global_ecmwf_carpraz_kontrol(enlem: float, boylam: float) -> dict:
     url = (
         "https://api.open-meteo.com/v1/forecast"
@@ -1012,7 +1021,7 @@ def _met_norway_yedek_veri(enlem, boylam):
 
     times, temps, app_temps, winds, pops, codes, hums = [], [], [], [], [], [], []
     gun_map = {}
-    for row in ts[:48]:
+    for row in ts[:24 * 7]:
         t = row["time"][:16]
         d = row["data"]["instant"]["details"]
         n1 = row["data"].get("next_1_hours", row["data"].get("next_6_hours", {}))
@@ -1070,7 +1079,28 @@ def _met_norway_yedek_veri(enlem, boylam):
             "wind_speed_10m_max": [max(gun_map[g]["winds"]) for g in gun_keys],
         },
     }
-@st.cache_data(ttl=60, show_spinner=False)
+
+
+@st.cache_data(ttl=540, show_spinner=False)
+def _open_meteo_json_get(url: str, timeout: int = 8) -> dict:
+    try:
+        response = requests.get(url, timeout=timeout)
+        try:
+            payload = response.json()
+        except ValueError:
+            response.raise_for_status()
+            raise
+        if not isinstance(payload, dict):
+            return {"error": True, "reason": "Open-Meteo returned an invalid response."}
+        if payload.get("error"):
+            return payload
+        response.raise_for_status()
+        return payload
+    except (requests.RequestException, ValueError) as exc:
+        return {"error": True, "reason": str(exc)}
+
+
+@st.cache_data(ttl=540, show_spinner=False)
 def _paralel_veri_cek_koordinat(enlem: float, boylam: float, tam_ad: str, rakim: float, dil_adi: str, country_code: str = ""):
     dp = _dil_paketi_getir(dil_adi)
 
@@ -1087,22 +1117,41 @@ def _paralel_veri_cek_koordinat(enlem: float, boylam: float, tam_ad: str, rakim:
     )
 
     with ThreadPoolExecutor(max_workers=4) as executor:
-        f_weather = executor.submit(requests.get, forecast_url, timeout=6)
-        f_air = executor.submit(requests.get, air_url, timeout=6)
+        f_weather = executor.submit(_open_meteo_json_get, forecast_url, 8)
+        f_air = executor.submit(_open_meteo_json_get, air_url, 8)
         f_ecmwf = executor.submit(_global_ecmwf_carpraz_kontrol, enlem, boylam)
         f_met = executor.submit(_met_norway_verisi, enlem, boylam) if country_code == "NO" else None
-        veri = f_weather.result().json()
-        hava_veri = f_air.result().json().get("current", {})
+        try:
+            veri = f_weather.result()
+            if veri.get("error") or "current" not in veri:
+                open_meteo_hatasi = str(veri.get("reason") or "Open-Meteo omitted current weather data.")
+                veri = None
+            else:
+                open_meteo_hatasi = ""
+        except (requests.RequestException, ValueError, TypeError) as exc:
+            veri = None
+            open_meteo_hatasi = str(exc)
+        try:
+            hava_yaniti = f_air.result()
+            hava_veri = {} if hava_yaniti.get("error") else hava_yaniti.get("current", {})
+        except (requests.RequestException, ValueError, TypeError):
+            hava_veri = {}
         ecmwf_veri = f_ecmwf.result()
         met_veri = f_met.result() if f_met is not None else None
 
-    if not isinstance(veri, dict) or "current" not in veri:
+    yedek_kaynak_kullanildi = veri is None
+    if yedek_kaynak_kullanildi:
         try:
             veri = _met_norway_yedek_veri(enlem, boylam)
-        except Exception as e:
-            st.error(f"Hava durumu verisi alınamadı: {e}")
+        except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
+            st.error(
+                "Hava durumu verisi alınamadı. "
+                f"Open-Meteo: {open_meteo_hatasi} "
+                f"Yedek kaynak: {exc}"
+            )
             st.stop()
 
+    hava_kaynagi = "MET Norway (yedek)" if yedek_kaynak_kullanildi else "Open-Meteo forecast"
     cur = veri["current"]
     saatlik = veri["hourly"]
     gunluk = veri["daily"]
@@ -1209,8 +1258,18 @@ def _paralel_veri_cek_koordinat(enlem: float, boylam: float, tam_ad: str, rakim:
         cur.get("temperature_2m"),
         cur.get("snowfall", 0)
     )
+    kaynaklar = [hava_kaynagi]
+    if ecmwf_veri.get("sicaklik") is not None:
+        kaynaklar.append("ECMWF IFS cross-check")
+    if (
+        not yedek_kaynak_kullanildi
+        and met_veri
+        and met_veri.get("sicaklik") is not None
+    ):
+        kaynaklar.append("MET Norway cross-check")
+    veri_kaynagi = " + ".join(kaynaklar)
     metin_rapor = (
-        "DATA SOURCE: Open-Meteo model forecast and ECMWF global cross-check; values are not 100% verified observations\n"
+        f"DATA SOURCE: {veri_kaynagi}; values are forecasts, not verified observations\n"
         f"LOCATION: {tam_ad} (Local Time: {cur['time'].split('T')[1]}, Elevation: {rakim}m)\n"
         f"CURRENT: Temp {cur['temperature_2m']}°C, Feels Like {cur['apparent_temperature']}°C, Humidity {cur['relative_humidity_2m']}%, "
         f"Pressure {cur['pressure_msl']} hPa, Wind {cur['wind_speed_10m']} km/h ({_derece_to_yon(cur['wind_direction_10m'])}), "
@@ -1247,14 +1306,12 @@ def _paralel_veri_cek_koordinat(enlem: float, boylam: float, tam_ad: str, rakim:
         "metin_rapor": metin_rapor,
         "met_veri": met_veri,
         "ecmwf_veri": ecmwf_veri,
-        "veri_kaynagi": "Open-Meteo forecast + ECMWF IFS" + (
-            " + MET Norway" if met_veri and met_veri.get("sicaklik") is not None else ""
-        ),
+        "veri_kaynagi": veri_kaynagi,
         "guncelleme_zamani": datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z"),
         "dil_adi": dil_adi
     }
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=900, show_spinner=False)
 def _karsilastirma_verisi(konumlar: tuple) -> list:
     def veri_cek(konum):
         etiket, enlem, boylam = konum
@@ -2036,111 +2093,254 @@ td {{ background: {p['card']} !important; color: {p['ink']} !important; padding:
 </style>
 <div class="ed-fx">{fx_html}</div>""", unsafe_allow_html=True)
 
-def _saatlik_analiz_grafigi(saatlik_liste: list, tema: str, dp: dict):
+def _saatlik_analiz_grafigi(saatlik_liste: list, tema: str, dp: dict, is_day: bool = True):
     df = pd.DataFrame(saatlik_liste)
-    koyu_tema = tema == "rain"
+    if df.empty:
+        return go.Figure()
 
-    kart_bg = "rgba(15, 23, 42, 0.90)" if koyu_tema else "rgba(255, 255, 255, 0.92)"
-    plot_bg = "rgba(30, 41, 59, 0.55)" if koyu_tema else "rgba(241, 245, 249, 0.80)"
+    koyu_tema = tema == "rain" or not is_day
+    kart_bg = "rgba(15, 23, 42, 0.92)" if koyu_tema else "rgba(255, 255, 255, 0.94)"
+    plot_bg = "rgba(30, 41, 59, 0.62)" if koyu_tema else "rgba(241, 245, 249, 0.72)"
     yazi_rengi = "#f8fafc" if koyu_tema else "#0f172a"
-    grid_rengi = "rgba(255,255,255,0.14)" if koyu_tema else "rgba(15,23,42,0.12)"
-    sic_renk = "#fbbf24" if koyu_tema else "#d97706"
+    grid_rengi = "rgba(255,255,255,0.12)" if koyu_tema else "rgba(15,23,42,0.10)"
+    sic_renk = "#fbbf24" if koyu_tema else "#c2410c"
     his_renk = "#38bdf8" if koyu_tema else "#0369a1"
+    wind_fill = "rgba(56,189,248,0.38)" if koyu_tema else "rgba(2,132,199,0.26)"
+    sicakliklar = pd.to_numeric(df["sicaklik"], errors="coerce")
+    hissedilenler = pd.to_numeric(df["hissedilen"], errors="coerce")
+    min_sicaklik = min(float(sicakliklar.min()), float(hissedilenler.min()))
+    max_sicaklik = max(float(sicakliklar.max()), float(hissedilenler.max()))
+    sicaklik_pay = max(2.0, (max_sicaklik - min_sicaklik) * 0.12)
+    saatler = df["saat"].astype(str).tolist()
+    saat_tiklari = saatler[::3]
+    if saatler[-1] not in saat_tiklari:
+        saat_tiklari.append(saatler[-1])
 
-    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.07,
+        row_heights=[0.72, 0.28],
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=saatler,
+            y=sicakliklar,
+            name=dp["grafik_sic"],
+            mode="lines+markers+text",
+            text=[f"{deger:.0f}°" if i % 4 == 0 else "" for i, deger in enumerate(sicakliklar)],
+            textposition="top center",
+            textfont=dict(size=10, color=yazi_rengi),
+            line=dict(color=sic_renk, width=3, shape="spline"),
+            marker=dict(size=6, color=sic_renk, line=dict(width=1, color=kart_bg)),
+            hovertemplate="%{x}<br>%{y:.1f}°C<extra>" + dp["grafik_sic"] + "</extra>",
+        ),
+        row=1,
+        col=1,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=saatler,
+            y=hissedilenler,
+            name=dp["grafik_his"],
+            mode="lines",
+            line=dict(color=his_renk, width=2, dash="dot", shape="spline"),
+            hovertemplate="%{x}<br>%{y:.1f}°C<extra>" + dp["grafik_his"] + "</extra>",
+        ),
+        row=1,
+        col=1,
+    )
     fig.add_trace(
         go.Bar(
-            x=df["saat"], y=df["ruzgar"], name=dp["grafik_ruzgar"],
-            marker_color="rgba(56, 189, 248, 0.35)" if koyu_tema else "rgba(2, 132, 199, 0.25)"
+            x=saatler,
+            y=pd.to_numeric(df["ruzgar"], errors="coerce"),
+            name=dp["grafik_ruzgar"],
+            marker_color=wind_fill,
+            marker_line_width=0,
+            hovertemplate="%{x}<br>%{y:.0f} km/h<extra>" + dp["grafik_ruzgar"] + "</extra>",
         ),
-        secondary_y=True
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=df["saat"], y=df["sicaklik"], name=dp["grafik_sic"],
-            mode="lines+markers+text",
-            text=[f"<b>{t}°</b>" for t in df["sicaklik"]],
-            textposition="top center",
-            textfont=dict(size=11, color=yazi_rengi),
-            line=dict(color=sic_renk, width=3),
-            marker=dict(size=7, color=sic_renk)
-        ),
-        secondary_y=False
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=df["saat"], y=df["hissedilen"], name=dp["grafik_his"],
-            mode="lines",
-            line=dict(color=his_renk, width=2, dash="dot")
-        ),
-        secondary_y=False
+        row=2,
+        col=1,
     )
     fig.update_layout(
         paper_bgcolor=kart_bg,
         plot_bgcolor=plot_bg,
         font=dict(color=yazi_rengi, family="Montserrat", size=11),
-        height=320,
-        margin=dict(l=12, r=12, t=45, b=16),
-        legend=dict(orientation="h", yanchor="bottom", y=1.03, xanchor="right", x=1, font=dict(color=yazi_rengi, size=11)),
-        hovermode="x unified"
+        height=390,
+        margin=dict(l=14, r=14, t=58, b=12),
+        legend=dict(
+            orientation="h",
+            yanchor="bottom",
+            y=1.04,
+            xanchor="left",
+            x=0,
+            font=dict(color=yazi_rengi, size=11),
+        ),
+        hovermode="x unified",
+        hoverlabel=dict(bgcolor=kart_bg, font_color=yazi_rengi),
+        bargap=0.35,
     )
-    fig.update_xaxes(showgrid=False, tickfont=dict(color=yazi_rengi))
-    fig.update_yaxes(title_text="°C", title_font=dict(color=yazi_rengi), tickfont=dict(color=yazi_rengi), showgrid=True, gridcolor=grid_rengi, secondary_y=False)
-    fig.update_yaxes(title_text="km/h", title_font=dict(color=yazi_rengi), tickfont=dict(color=yazi_rengi), showgrid=False, secondary_y=True)
+    fig.update_xaxes(
+        categoryorder="array",
+        categoryarray=saatler,
+        showgrid=False,
+        tickfont=dict(color=yazi_rengi),
+    )
+    fig.update_xaxes(
+        row=1,
+        col=1,
+        showticklabels=False,
+        tickmode="array",
+        tickvals=saat_tiklari,
+    )
+    fig.update_xaxes(
+        row=2,
+        col=1,
+        tickmode="array",
+        tickvals=saat_tiklari,
+        tickangle=0,
+    )
+    fig.update_yaxes(
+        title_text="°C",
+        title_font=dict(color=yazi_rengi),
+        tickfont=dict(color=yazi_rengi),
+        range=[min_sicaklik - sicaklik_pay, max_sicaklik + sicaklik_pay],
+        showgrid=True,
+        gridcolor=grid_rengi,
+        zeroline=False,
+        row=1,
+        col=1,
+    )
+    fig.update_yaxes(
+        title_text="km/h",
+        title_font=dict(color=yazi_rengi),
+        tickfont=dict(color=yazi_rengi),
+        rangemode="tozero",
+        showgrid=True,
+        gridcolor=grid_rengi,
+        zeroline=False,
+        row=2,
+        col=1,
+    )
     return fig
 
-def _haftalik_analiz_grafigi(gunluk_liste: list, tema: str, dp: dict):
+
+def _haftalik_analiz_grafigi(gunluk_liste: list, tema: str, dp: dict, is_day: bool = True):
     df = pd.DataFrame(gunluk_liste)
-    koyu_tema = tema == "rain"
+    if df.empty:
+        return go.Figure()
 
-    kart_bg = "rgba(15, 23, 42, 0.90)" if koyu_tema else "rgba(255, 255, 255, 0.92)"
-    plot_bg = "rgba(30, 41, 59, 0.55)" if koyu_tema else "rgba(241, 245, 249, 0.80)"
+    koyu_tema = tema == "rain" or not is_day
+    kart_bg = "rgba(15, 23, 42, 0.92)" if koyu_tema else "rgba(255, 255, 255, 0.94)"
+    plot_bg = "rgba(30, 41, 59, 0.62)" if koyu_tema else "rgba(241, 245, 249, 0.72)"
     yazi_rengi = "#f8fafc" if koyu_tema else "#0f172a"
-    grid_rengi = "rgba(255,255,255,0.14)" if koyu_tema else "rgba(15,23,42,0.12)"
+    grid_rengi = "rgba(255,255,255,0.12)" if koyu_tema else "rgba(15,23,42,0.10)"
+    max_renk = "#fbbf24" if koyu_tema else "#c2410c"
+    min_renk = "#38bdf8" if koyu_tema else "#0369a1"
+    yagis_renk = "rgba(167,139,250,0.72)" if koyu_tema else "rgba(79,70,229,0.55)"
+    gunler = df["gun"].astype(str).tolist()
+    minimumlar = pd.to_numeric(df["min"], errors="coerce")
+    maksimumlar = pd.to_numeric(df["max"], errors="coerce")
+    alt_sicaklik = min(float(minimumlar.min()), float(maksimumlar.min()))
+    ust_sicaklik = max(float(minimumlar.max()), float(maksimumlar.max()))
+    sicaklik_pay = max(2.0, (ust_sicaklik - alt_sicaklik) * 0.12)
 
-    fig = make_subplots(specs=[[{"secondary_y": True}]])
-    fig.add_trace(
-        go.Bar(
-            x=df["gun"], y=df["max"], name=dp["grafik_maks"],
-            text=[f"<b>{t}°</b>" for t in df["max"]],
-            textposition="outside",
-            textfont=dict(color=yazi_rengi, size=11),
-            marker_color="#f59e0b" if koyu_tema else "#d97706"
-        ),
-        secondary_y=False
-    )
-    fig.add_trace(
-        go.Bar(
-            x=df["gun"], y=df["min"], name=dp["grafik_min"],
-            text=[f"<b>{t}°</b>" for t in df["min"]],
-            textposition="outside",
-            textfont=dict(color=yazi_rengi, size=11),
-            marker_color="#38bdf8" if koyu_tema else "#0284c7"
-        ),
-        secondary_y=False
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.08,
+        row_heights=[0.70, 0.30],
     )
     fig.add_trace(
         go.Scatter(
-            x=df["gun"], y=df["yagis"], name=dp["grafik_yagis"],
+            x=gunler,
+            y=maksimumlar,
+            name=dp["grafik_maks"],
             mode="lines+markers",
-            line=dict(color="#a78bfa" if koyu_tema else "#4338ca", width=2.5),
-            marker=dict(size=7)
+            line=dict(color=max_renk, width=3, shape="spline"),
+            marker=dict(size=8, color=max_renk, line=dict(width=1, color=kart_bg)),
+            hovertemplate="%{x}<br>%{y:.1f}°C<extra>" + dp["grafik_maks"] + "</extra>",
         ),
-        secondary_y=True
+        row=1,
+        col=1,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=gunler,
+            y=minimumlar,
+            name=dp["grafik_min"],
+            mode="lines+markers",
+            line=dict(color=min_renk, width=2.5, shape="spline"),
+            marker=dict(size=7, color=min_renk, line=dict(width=1, color=kart_bg)),
+            fill="tonexty",
+            fillcolor="rgba(56,189,248,0.12)" if koyu_tema else "rgba(14,116,144,0.10)",
+            hovertemplate="%{x}<br>%{y:.1f}°C<extra>" + dp["grafik_min"] + "</extra>",
+        ),
+        row=1,
+        col=1,
+    )
+    fig.add_trace(
+        go.Bar(
+            x=gunler,
+            y=pd.to_numeric(df["yagis"], errors="coerce"),
+            name=dp["grafik_yagis"],
+            marker_color=yagis_renk,
+            marker_line_width=0,
+            hovertemplate="%{x}<br>%{y:.0f}%<extra>" + dp["grafik_yagis"] + "</extra>",
+        ),
+        row=2,
+        col=1,
     )
     fig.update_layout(
-        barmode="group",
         paper_bgcolor=kart_bg,
         plot_bgcolor=plot_bg,
         font=dict(color=yazi_rengi, family="Montserrat", size=11),
-        height=320,
-        margin=dict(l=12, r=12, t=45, b=16),
-        legend=dict(orientation="h", yanchor="bottom", y=1.03, xanchor="right", x=1, font=dict(color=yazi_rengi, size=11)),
-        hovermode="x unified"
+        height=370,
+        margin=dict(l=14, r=14, t=58, b=12),
+        legend=dict(
+            orientation="h",
+            yanchor="bottom",
+            y=1.04,
+            xanchor="left",
+            x=0,
+            font=dict(color=yazi_rengi, size=11),
+        ),
+        hovermode="x unified",
+        hoverlabel=dict(bgcolor=kart_bg, font_color=yazi_rengi),
+        bargap=0.42,
     )
-    fig.update_xaxes(showgrid=False, tickfont=dict(color=yazi_rengi))
-    fig.update_yaxes(title_text="°C", title_font=dict(color=yazi_rengi), tickfont=dict(color=yazi_rengi), showgrid=True, gridcolor=grid_rengi, secondary_y=False)
-    fig.update_yaxes(title_text="%", title_font=dict(color=yazi_rengi), tickfont=dict(color=yazi_rengi), range=[0, 110], showgrid=False, secondary_y=True)
+    fig.update_xaxes(
+        categoryorder="array",
+        categoryarray=gunler,
+        showgrid=False,
+        tickfont=dict(color=yazi_rengi),
+    )
+    fig.update_xaxes(row=1, col=1, showticklabels=False)
+    fig.update_xaxes(row=2, col=1, tickangle=0)
+    fig.update_yaxes(
+        title_text="°C",
+        title_font=dict(color=yazi_rengi),
+        tickfont=dict(color=yazi_rengi),
+        range=[alt_sicaklik - sicaklik_pay, ust_sicaklik + sicaklik_pay],
+        showgrid=True,
+        gridcolor=grid_rengi,
+        zeroline=False,
+        row=1,
+        col=1,
+    )
+    fig.update_yaxes(
+        title_text="%",
+        title_font=dict(color=yazi_rengi),
+        tickfont=dict(color=yazi_rengi),
+        range=[0, 100],
+        showgrid=True,
+        gridcolor=grid_rengi,
+        zeroline=False,
+        row=2,
+        col=1,
+    )
     return fig
 
 def _yapay_zeka_sinoptik_brifing(ham_veri: str, sehir: str, yer_tutucu, dp: dict):
@@ -2264,7 +2464,7 @@ SES_DILLERI = {
 _YEREL_SELAM_SABLONLARI = {
     "Türkçe": "Merhaba! Ben Atmos sesli hava asistanınız. {sehir} için hava durumunu anlatabilirim ya da başka bir şehir sorabilirsiniz. Hangi dilde konuşursanız o dilde cevap veririm. Sizi dinliyorum.",
     "English": "Hello! I am Atmos, your voice weather assistant. I can tell you the weather for {sehir}, or you can ask about any city in any language. I am listening.",
-    "العربية": "مرحباً! أنا أتموس، مساعد الطقس الصوتي. يمكنني إخبارك عن طقس {sehir} أو أي مدينة أخرى، وبأي لغة تريد. تفضل، أنا أستمع.",
+    "العربية": "أهلين! أنا أتموس، مساعدك للطقس. فيني خبرك عن الجو بـ{sehir} أو بأي مدينة تانية. احكيلي شو بدك تعرف، أنا سامعك.",
     "Italiano": "Ciao! Sono Atmos, il tuo assistente vocale meteo. Posso dirti il meteo di {sehir} oppure puoi chiedere un'altra città nella lingua che preferisci. Ti ascolto.",
     "Deutsch": "Hallo! Ich bin Atmos, dein Sprachassistent für das Wetter. Ich kann dir das Wetter für {sehir} vorlesen oder du kannst nach einer anderen Stadt fragen. Ich höre zu.",
     "Français": "Bonjour! Je suis Atmos, votre assistant météo vocal. Je peux vous donner la météo de {sehir} ou d'une autre ville dans la langue de votre choix. Je vous écoute.",
@@ -2323,16 +2523,6 @@ def _sesli_selam_olustur(sehir: str, dil_adi: str, dp: dict) -> str:
     return _sesli_metin_hazirla(_sesli_metin_cevir(baz, dp["prompt_dil"]), dil_adi)
 
 
-def _pcm_to_wav_bytes(pcm_data: bytes, sample_rate: int = 24000, channels: int = 1, sample_width: int = 2) -> bytes:
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as wf:
-        wf.setnchannels(channels)
-        wf.setsampwidth(sample_width)
-        wf.setframerate(sample_rate)
-        wf.writeframes(pcm_data)
-    return buf.getvalue()
-
-
 @st.cache_data(ttl=1800, show_spinner=False)
 def _ses_sentezle_gemini(metin: str, prompt_dil: str = "") -> tuple:
     temiz = (metin or "").strip()
@@ -2341,40 +2531,46 @@ def _ses_sentezle_gemini(metin: str, prompt_dil: str = "") -> tuple:
     # Sadece kısa/orta konuşma metinleri için sentezle
     if len(temiz) > 900:
         temiz = temiz[:900]
+    if prompt_dil.strip().lower() == "arabic":
+        speech_style = (
+            "Speak in natural colloquial Arabic, not formal Modern Standard Arabic. "
+            "Keep the dialect and wording already present in the text; do not formalize it. "
+            "Use a warm, friendly voice at a brisk conversational pace, about 1.2x normal, "
+            "with short natural pauses."
+        )
+    else:
+        speech_style = (
+            f"Speak naturally in {prompt_dil or 'the language of the transcript'} with a warm, "
+            "friendly, conversational tone, clear pronunciation, a moderate pace, and natural pauses. "
+            "Preserve the exact wording; do not translate or add words."
+        )
+    last_tts_error = None
     for model_adi in list(TTS_MODELLER):
         try:
-            yanit = client.models.generate_content(
+            yanit = tts_client.interactions.create(
                 model=model_adi,
-                contents=temiz,
-                config=types.GenerateContentConfig(
-                    response_modalities=["AUDIO"],
-                    speech_config=types.SpeechConfig(
-                        voice_config=types.VoiceConfig(
-                            prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                                voice_name="Kore"
-                            )
-                        )
-                    )
-                )
+                input=[{
+                    "type": "user_input",
+                    "content": [{
+                        "type": "text",
+                        "text": temiz,
+                        "annotations": [{
+                            "type": "speech_metadata",
+                            "style": speech_style,
+                        }],
+                    }],
+                }],
+                response_format={"type": "audio"},
+                generation_config={"speech_config": [{"voice": "Sulafat"}]},
             )
-            adaylar = getattr(yanit, "candidates", None) or []
-            if not adaylar:
-                continue
-            parcalar = getattr(adaylar[0].content, "parts", None) or []
-            for parca in parcalar:
-                inline = getattr(parca, "inline_data", None)
-                if inline and getattr(inline, "data", None):
-                    veri = inline.data
-                    if isinstance(veri, str):
-                        veri = base64.b64decode(veri)
-                    mime = (getattr(inline, "mime_type", "") or "audio/L16;rate=24000").lower()
-                    if "pcm" in mime or "l16" in mime:
-                        oran_eslesme = re.search(r"rate=(\d+)", mime)
-                        oran = int(oran_eslesme.group(1)) if oran_eslesme else 24000
-                        wav_veri = _pcm_to_wav_bytes(veri, sample_rate=oran)
-                        return (base64.b64encode(wav_veri).decode("ascii"), "audio/wav")
-                    return (base64.b64encode(veri).decode("ascii"), mime or "audio/wav")
+            audio_output = getattr(yanit, "output_audio", None)
+            audio_data = getattr(audio_output, "data", None)
+            if audio_data:
+                audio_bytes = base64.b64decode(audio_data) if isinstance(audio_data, str) else bytes(audio_data)
+                return (base64.b64encode(audio_bytes).decode("ascii"), "audio/wav")
+            last_tts_error = ValueError(f"{model_adi} returned no audio data")
         except (ServerError, APIError) as e:
+            last_tts_error = e
             hata_str = str(e).lower()
             if any(k in hata_str for k in ("404", "not_found", "not found", "not supported", "invalid_argument", "400", "403", "permission")):
                 try:
@@ -2383,8 +2579,11 @@ def _ses_sentezle_gemini(metin: str, prompt_dil: str = "") -> tuple:
                     pass
                 continue
             continue
-        except Exception:
+        except (AttributeError, TypeError, ValueError) as e:
+            last_tts_error = e
             continue
+    if last_tts_error:
+        logger.warning("Gemini TTS failed for all configured models: %s", last_tts_error)
     return ("", "")
 
 
@@ -2395,7 +2594,7 @@ def _sesli_metin_hazirla(metin: str, dil_adi: str = "Türkçe") -> str:
     temiz = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", temiz)
     if dil_adi == "Türkçe":
         temiz = temiz.replace("°C", " derece").replace("°", " derece")
-        temiz = temiz.replace("km/s", "kilometre").replace("km/h", "kilometre")
+        temiz = temiz.replace("km/s", "kilometre saatte").replace("km/h", "kilometre saatte")
         temiz = temiz.replace("hPa", "hektopaskal").replace("µg/m³", "")
         temiz = re.sub(r"%(\d+)", r"yüzde \1", temiz)
         temiz = temiz.replace("%", "yüzde ")
@@ -2436,17 +2635,17 @@ def _hava_ozet_sesli(v: dict, dp: dict, ui: dict, dil_adi: str) -> str:
 
     if dil_adi == "العربية":
         parcalar = [
-            f"الطقس الآن في {sehir_kisa} {durum} ودرجة الحرارة {v['sicaklik']} درجة.",
-            f"الحرارة المحسوسة {v['hissedilen']} درجة، والرياح {v['ruzgar']} كيلومتر في الساعة.",
+            f"هلأ بـ{sehir_kisa} الجو {durum} والحرارة {v['sicaklik']} درجة.",
+            f"الحرارة المحسوسة {v['hissedilen']} درجة، والهوا سرعته {v['ruzgar']} كيلومتر بالساعة.",
         ]
         if uyarilar["rain_now"] or uyarilar["rain"]:
-            parcalar.append("هناك احتمال لهطول مطر في الساعات القادمة، خذ مظلة معك.")
+            parcalar.append("ممكن تمطر بالساعات الجاية، خذ معك شمسية.")
         elif uyarilar["snow_now"] or uyarilar["snow"]:
-            parcalar.append("هناك احتمال لتساقط ثلوج قريباً، ارتد ملابس دافئة.")
+            parcalar.append("مبين في تلج قريب، البس منيح.")
         if yarin:
-            parcalar.append(f"غداً الصغرى {yarin['min']} والعظمى {yarin['max']} درجة مع احتمال مطر {yarin['yagis']} بالمئة.")
+            parcalar.append(f"بكرا الحرارة بين {yarin['min']} و{yarin['max']} درجة، واحتمال المطر {yarin['yagis']} بالمية.")
             if en_iyi:
-                parcalar.append(f"أفضل وقت للخروج بين الساعة {en_iyi['baslangic']} و {en_iyi['bitis']}.")
+                parcalar.append(f"أريح وقت تطلع فيه من الساعة {en_iyi['baslangic']} للساعة {en_iyi['bitis']}.")
         return _sesli_metin_hazirla(" ".join(parcalar), dil_adi)
 
     en_parcalar = [
@@ -2487,7 +2686,12 @@ def _ses_yanit_json_ayikla(ham_metin: str) -> dict:
     return {"city_to_lookup": None, "end_call": False, "reply": temiz}
 
 
-def _ses_kaydini_metne_cevir(ses_bayt: bytes, dil_adi: str, dp: dict) -> str:
+def _ses_kaydini_metne_cevir(
+    ses_bayt: bytes,
+    dil_adi: str,
+    dp: dict,
+    mime_type: str = "audio/wav",
+) -> str:
     if not API_KEY or not ses_bayt:
         return ""
     prompt = (
@@ -2495,20 +2699,27 @@ def _ses_kaydini_metne_cevir(ses_bayt: bytes, dil_adi: str, dp: dict) -> str:
         f"(it may be {dp['prompt_dil']}, Arabic, English, Turkish, Kurdish, Persian, or any other world language). "
         "Keep the original spoken language script. Return ONLY the plain transcript text with no quotes or notes."
     )
+    last_error = None
+    mime_type = str(mime_type or "").lower()
+    if not mime_type.startswith("audio/"):
+        mime_type = "audio/wav"
     for deneme in range(len(MODELLER)):
         model_adi = MODELLER[deneme % len(MODELLER)]
         try:
             yanit = client.models.generate_content(
                 model=model_adi,
                 contents=[
-                    types.Part.from_bytes(data=ses_bayt, mime_type="audio/wav"),
+                    types.Part.from_bytes(data=ses_bayt, mime_type=mime_type),
                     prompt
                 ],
                 config=types.GenerateContentConfig(temperature=0.0)
             )
             return (yanit.text or "").strip()
-        except Exception:
+        except (ServerError, APIError, TypeError, ValueError) as exc:
+            last_error = exc
             continue
+    if last_error:
+        logger.warning("Voice recording transcription failed: %s", last_error)
     return ""
 
 
@@ -2545,12 +2756,14 @@ def _sesli_ajan_yanitla(kullanici_metni: str, mevcut_veri: dict, gecmis: list, d
             "- Set reply_lang to the exact BCP-47 speech code of the language you reply in (e.g. tr-TR, en-US, ar-SA, it-IT, de-DE, fr-FR, es-ES, ru-RU, fa-IR, ku-TR, ckb-IQ, hi-IN, ur-PK, zh-CN, ja-JP, ko-KR, etc.).\n"
             "SPEECH RULES:\n"
             "1. Keep your reply short and easy to listen to: 2 to 4 clear spoken sentences.\n"
-            "2. NEVER use markdown, bullet points, emojis, asterisks, parentheses, slashes, or symbols like °C, km/s, %, hPa, PM2.5. Say words aloud naturally in the reply language.\n"
+            "2. NEVER use markdown, bullet points, emojis, asterisks, parentheses, slashes, or symbols like °C, km/h, %, hPa, PM2.5. Say words aloud naturally in the reply language.\n"
             "3. Use ONLY the live weather telemetry below. Never invent weather numbers.\n"
             "4. If the caller asks about a DIFFERENT city than the currently loaded location, put only that city name in city_to_lookup and set reply to ''.\n"
             "   " + ("City lookup was ALREADY performed for this turn, so set city_to_lookup to null and answer directly now.\n" if sehir_arandi else "") +
             "5. If the caller wants to hang up or says goodbye in any language (e.g. 'kapat', 'görüşürüz', 'bye', 'goodbye', 'مع السلامة', 'وداعاً', 'arrivederci'), set end_call to true and give a warm short goodbye.\n"
-            "6. Return ONLY valid JSON with keys: city_to_lookup (string or null), reply_lang (string BCP-47 code), reply_lang_name (string), end_call (boolean), reply (string).\n\n"
+            "6. Sound like a helpful friend, not a forecast bulletin: answer the question first, avoid repeated greetings, and do not pad with filler.\n"
+            "7. For Arabic, always use everyday colloquial Arabic, not Modern Standard Arabic. Match the caller's dialect when clear; if unclear, use simple, broadly understood Levantine Arabic. Keep replies short and easy to say aloud.\n"
+            "8. Return ONLY valid JSON with keys: city_to_lookup (string or null), reply_lang (string BCP-47 code), reply_lang_name (string), end_call (boolean), reply (string).\n\n"
             f"CURRENT LOADED CITY: {sehir_adi}\n"
             f"TELEMETRY:\n{rapor}\n\n"
             f"RECENT CALL HISTORY:\n{son_gecmis}\n\n"
@@ -2693,6 +2906,8 @@ if "aktif_ses_dili" not in st.session_state:
     st.session_state.aktif_ses_dili = _ses_dili_kodu(st.session_state.son_dil)
 if "ses_yanit_call_id" not in st.session_state:
     st.session_state.ses_yanit_call_id = ""
+if "ses_yanit_request_id" not in st.session_state:
+    st.session_state.ses_yanit_request_id = ""
 if "ses_yanit_end_call" not in st.session_state:
     st.session_state.ses_yanit_end_call = False
 if "ses_disarida_oku" not in st.session_state:
@@ -2927,6 +3142,7 @@ if ses_olayi and ses_olayi.get("id") != st.session_state.son_ses_olayi_id:
         st.session_state.ses_yanit_audio_mime = sonuc.get("audio_mime", "audio/wav")
         st.session_state.ses_yanit_lang = yeni_ses_kodu
         st.session_state.ses_yanit_call_id = ses_olayi.get("call_id", "")
+        st.session_state.ses_yanit_request_id = ""
         st.session_state.ses_yanit_end_call = bool(sonuc.get("end_call", False))
         st.session_state.ses_disarida_oku = False
     elif olay_turu == "tts_request":
@@ -2942,11 +3158,13 @@ if ses_olayi and ses_olayi.get("id") != st.session_state.son_ses_olayi_id:
         st.session_state.ses_yanit_audio_mime = audio_mime or "audio/wav"
         st.session_state.ses_yanit_lang = istek_lang
         st.session_state.ses_yanit_call_id = ses_olayi.get("call_id", "")
+        st.session_state.ses_yanit_request_id = ses_olayi.get("id", "")
         st.session_state.ses_yanit_end_call = False
         st.session_state.ses_disarida_oku = (ses_olayi.get("mode") != "call")
     elif olay_turu == "call_end":
         st.session_state.ses_gecmisi = []
         st.session_state.ses_yanit_call_id = ""
+        st.session_state.ses_yanit_request_id = ""
         st.session_state.ses_yanit_end_call = False
         st.session_state.ses_yanit_audio_b64 = ""
         st.session_state.ses_disarida_oku = False
@@ -2961,7 +3179,12 @@ if yedek_kayit is not None and hasattr(yedek_kayit, "getvalue"):
         if kayit_hash != st.session_state.son_ses_kayit_hash:
             st.session_state.son_ses_kayit_hash = kayit_hash
             with st.spinner(ui["voice_thinking"]):
-                duyulan = _ses_kaydini_metne_cevir(ses_bayt, secili_dil, dp)
+                duyulan = _ses_kaydini_metne_cevir(
+                    ses_bayt,
+                    secili_dil,
+                    dp,
+                    getattr(yedek_kayit, "type", "audio/wav"),
+                )
                 if duyulan:
                     sonuc = _sesli_ajan_yanitla(
                         duyulan,
@@ -2993,9 +3216,14 @@ if yedek_kayit is not None and hasattr(yedek_kayit, "getvalue"):
                     st.session_state.ses_yanit_audio_mime = sonuc.get("audio_mime", "audio/wav")
                     st.session_state.ses_yanit_lang = yeni_ses_kodu
                     st.session_state.ses_yanit_call_id = ""
+                    st.session_state.ses_yanit_request_id = ""
                     st.session_state.ses_yanit_end_call = False
                     st.session_state.ses_disarida_oku = True
                 else:
+                    st.warning(ui.get(
+                        "voice_transcription_error",
+                        "The voice recording could not be transcribed. Check microphone permission, internet access, and GEMINI_API_KEY."
+                    ))
                     ses_yok_metni = ui["voice_no_speech"]
                     audio_b64, audio_mime = _ses_sentezle_gemini(ses_yok_metni, dp["prompt_dil"])
                     st.session_state.ses_yanit_id = f"r-{time.time_ns()}"
@@ -3004,6 +3232,7 @@ if yedek_kayit is not None and hasattr(yedek_kayit, "getvalue"):
                     st.session_state.ses_yanit_audio_mime = audio_mime or "audio/wav"
                     st.session_state.ses_yanit_lang = st.session_state.aktif_ses_dili
                     st.session_state.ses_yanit_call_id = ""
+                    st.session_state.ses_yanit_request_id = ""
                     st.session_state.ses_yanit_end_call = False
                     st.session_state.ses_disarida_oku = True
 
@@ -3035,6 +3264,7 @@ _VOICE_CALL(
     theme=aktif_ses_temasi,
     speech_lang=secili_ses_kodu,
     use_server_tts=bool(API_KEY),
+    prefer_server_tts=(secili_dil == "العربية"),
     rtl=(secili_dil in RTL_DILLER),
     greeting_text=selam_metni,
     summary_text=ozet_metni,
@@ -3062,6 +3292,7 @@ _VOICE_CALL(
     reply_audio_mime=st.session_state.ses_yanit_audio_mime,
     reply_lang=st.session_state.ses_yanit_lang,
     reply_call_id=st.session_state.ses_yanit_call_id,
+    reply_request_id=st.session_state.ses_yanit_request_id,
     end_call=st.session_state.ses_yanit_end_call,
     speak_outside_call=st.session_state.ses_disarida_oku,
     key="atmos_voice_call_widget"
@@ -3111,7 +3342,7 @@ if v:
         m1, m2 = st.columns(2)
         with m1:
             st.markdown(f'<div class="ed-metric"><div class="k">{dp["hissedilen"]}</div><div class="v">{v["hissedilen"]}°</div></div>', unsafe_allow_html=True)
-            st.markdown(f'<div class="ed-metric"><div class="k">{dp["ruzgar"]} ({v["ruzgar_yon"]})</div><div class="v">{v["ruzgar"]} km/s</div></div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="ed-metric"><div class="k">{dp["ruzgar"]} ({v["ruzgar_yon"]})</div><div class="v">{v["ruzgar"]} km/h</div></div>', unsafe_allow_html=True)
         with m2:
             st.markdown(f'<div class="ed-metric"><div class="k">{dp["nem"]}</div><div class="v">%{v["nem"]}</div></div>', unsafe_allow_html=True)
             st.markdown(f'<div class="ed-metric"><div class="k">{dp["hava_kalitesi"]}</div><div class="v">{v["pm25"]} <span style="font-size:13px;opacity:0.75;">µg/m³</span></div></div>', unsafe_allow_html=True)
@@ -3204,7 +3435,7 @@ if v:
                     </div>
                     <div class="ed-report-metric">
                         <span>{escape(dp['kolon_ruzgar'])}</span>
-                        <strong>{escape(str(yarin['ruzgar']))} km/s</strong>
+                        <strong>{escape(str(yarin['ruzgar']))} km/h</strong>
                     </div>
                 </div>
                 <div class="ed-report-recommendation{advice_class}">
@@ -3242,7 +3473,7 @@ if v:
             f'<span class="ed-lo-val">{g["min"]}°</span>'
             f'<span class="ed-hi-val">{g["max"]}°</span>'
             f'<span>%{g["yagis"]}</span>'
-            f'<span>{g["ruzgar"]} km/s</span>'
+            f'<span>{g["ruzgar"]} km/h</span>'
             f'</div>'
             for g in v["gunluk"]
         ])
@@ -3269,7 +3500,7 @@ if v:
             f'<span class="ed-val-bold">{s["sicaklik"]}°</span>'
             f'<span>{s["hissedilen"]}°</span>'
             f'<span>%{s["yagis"]}</span>'
-            f'<span>{s["ruzgar"]} km/s</span>'
+            f'<span>{s["ruzgar"]} km/h</span>'
             f'</div>'
             for s in v["saatlik"][:7]
         ])
@@ -3309,9 +3540,17 @@ if v:
     st.markdown("<br>", unsafe_allow_html=True)
     tab_saatlik, tab_haftalik = st.tabs([dp["sekme_18s"], dp["sekme_7g"]])
     with tab_saatlik:
-        st.plotly_chart(_saatlik_analiz_grafigi(v["saatlik"], aktif_tema, dp), use_container_width=True, config={"displayModeBar": False})
+        st.plotly_chart(
+            _saatlik_analiz_grafigi(v["saatlik"], aktif_tema, dp, is_day),
+            use_container_width=True,
+            config={"displayModeBar": False},
+        )
     with tab_haftalik:
-        st.plotly_chart(_haftalik_analiz_grafigi(v["gunluk"], aktif_tema, dp), use_container_width=True, config={"displayModeBar": False})
+        st.plotly_chart(
+            _haftalik_analiz_grafigi(v["gunluk"], aktif_tema, dp, is_day),
+            use_container_width=True,
+            config={"displayModeBar": False},
+        )
 
     karsilastirma_konumlari = []
     karsilastirma_anahtarlari = set()
@@ -3355,8 +3594,3 @@ if v:
                 "error": ui["error"],
             })
             st.dataframe(karsilastirma_df, hide_index=True, use_container_width=True)
-
-if not st.session_state.ses_yedek_ac:
-    with st.expander(f"🎙️ {ui['voice_fallback_title']}", expanded=False):
-        st.caption(ui["voice_fallback_help"])
-        st.audio_input(ui["voice_fallback_title"], label_visibility="collapsed", key="ses_yedek_kayit")
