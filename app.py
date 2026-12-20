@@ -1,5 +1,6 @@
 import os
 import logging
+import math
 import re
 import json
 import time
@@ -14,7 +15,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
 import streamlit.components.v1 as components
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 from html import escape
@@ -329,12 +330,97 @@ def _dil_paketi_getir(dil_adi: str) -> dict:
     return baz
 
 
+def _sicaklik_birim(deger: float, birim_sistemi: str = "metric") -> int:
+    sicaklik = float(deger)
+    return round(sicaklik if birim_sistemi == "metric" else sicaklik * 9 / 5 + 32)
+
+
+def _ruzgar_birim(deger: float, birim_sistemi: str = "metric") -> int:
+    hiz = float(deger)
+    return round(hiz if birim_sistemi == "metric" else hiz * 0.621371)
+
+
+def _metin_rapor_birimlendir(metin: str, birim_sistemi: str = "metric") -> str:
+    if birim_sistemi == "metric":
+        return metin
+
+    metin = re.sub(
+        r"(-?\d+(?:\.\d+)?)°C",
+        lambda eslesme: f"{_sicaklik_birim(float(eslesme.group(1)), birim_sistemi)}°F",
+        metin,
+    )
+    return re.sub(
+        r"(-?\d+(?:\.\d+)?) km/h",
+        lambda eslesme: f"{_ruzgar_birim(float(eslesme.group(1)), birim_sistemi)} mph",
+        metin,
+    )
+
+
+def _uv_risk_anahtari(deger: object) -> str:
+    if deger is None:
+        return ""
+    try:
+        uv = float(deger)
+    except (TypeError, ValueError):
+        return ""
+    if not math.isfinite(uv) or uv < 0:
+        return ""
+    if uv <= 2:
+        return "uv_low"
+    if uv <= 5:
+        return "uv_moderate"
+    if uv <= 7:
+        return "uv_high"
+    if uv <= 10:
+        return "uv_very_high"
+    return "uv_extreme"
+
+
 TUM_DILLER = list(TEMEL_DIL_PAKETLERI.keys()) + list(EK_DILLER.keys())
 
 OZELLIK_METINLERI = {
     "Türkçe": {
         "source": "Veri kaynağı",
         "updated": "Son güncelleme",
+        "personal_settings": "Kişisel ayarlar",
+        "unit_system": "Birim sistemi",
+        "metric_units": "Metrik (°C, km/h)",
+        "imperial_units": "İngiliz (°F, mph)",
+        "route_weather": "Rota boyunca hava",
+        "route_help": "Rota OSRM/OpenStreetMap ile, hava tahmini Open-Meteo ile alınır. Başlangıç/varış ve rota noktalarının koordinatları bu servislere gönderilir. Harita verisi: © OpenStreetMap katkıda bulunanlar.",
+        "route_start": "Başlangıç şehri",
+        "route_destination": "Varış şehri",
+        "route_depart_now": "Şimdi yola çık",
+        "route_depart_date": "Çıkış tarihi (başlangıç şehrinin yerel saati)",
+        "route_depart_time": "Çıkış saati",
+        "route_search": "Rotayı ve hava durumunu bul",
+        "route_location_error": "Başlangıç veya varış şehri bulunamadı. Şehir adını yazın; gerekirse bölgeyi veya ülkeyi virgülden sonra ekleyin.",
+        "route_error": "Rota ya da yol üzerindeki tahmin alınamadı. Biraz sonra tekrar deneyin.",
+        "route_distance": "Rota mesafesi",
+        "route_duration": "Tahmini sürüş",
+        "route_departure": "Çıkış",
+        "route_weather_at": "Tahmini hava",
+        "route_point": "Rota noktası",
+        "route_eta": "Tahmini varış",
+        "route_point_start": "Başlangıç",
+        "route_point_one": "Yolun üçte biri",
+        "route_point_two": "Yolun üçte ikisi",
+        "route_point_end": "Varış",
+        "uv_index": "UV indeksi",
+        "uv_low": "Düşük",
+        "uv_moderate": "Orta",
+        "uv_high": "Yüksek",
+        "uv_very_high": "Çok yüksek",
+        "uv_extreme": "Aşırı",
+        "air_unavailable": "PM2.5/UV verisi alınamadı; bu, havanın temiz olduğu anlamına gelmez.",
+        "pm25_unavailable": "PM2.5 verisi şu an alınamıyor; bu, havanın temiz olduğu anlamına gelmez.",
+        "uv_unavailable": "UV indeksi şu an alınamıyor.",
+        "pm25_explanation": "PM2.5, ince parçacıklı madde yoğunluğudur (µg/m³); değer yükseldikçe parçacık kirliliği artar. Bu anlık model verisidir, resmi AQI değildir.",
+        "uv_explanation": "UV indeksi güneş kaynaklı UV riskini gösterir: 0–2 düşük, 3–5 orta, 6–7 yüksek, 8–10 çok yüksek, 11+ aşırı.",
+        "forecast_fallback": "Ana tahmin kaynağı kullanılamıyor; yedek tahmin gösteriliyor.",
+        "crosscheck_unavailable": "Ek model karşılaştırması şu an alınamıyor.",
+        "forecast_note": "Bu değerler tahmindir; doğrulanmış yer gözlemi değildir.",
+        "data_age": "Veri alınalı {minutes} dk.",
         "favorite_add": "☆ Favorilere ekle",
         "favorite_remove": "★ Favorilerden çıkar",
         "saved_locations": "Favoriler ve son konumlar",
@@ -403,6 +489,45 @@ OZELLIK_METINLERI = {
     "English": {
         "source": "Data source",
         "updated": "Last updated",
+        "personal_settings": "Personal settings",
+        "unit_system": "Unit system",
+        "metric_units": "Metric (°C, km/h)",
+        "imperial_units": "Imperial (°F, mph)",
+        "route_weather": "Weather along route",
+        "route_help": "Routes use OSRM/OpenStreetMap and forecasts use Open-Meteo. Start, destination and route-point coordinates are sent to these services. Map data: © OpenStreetMap contributors.",
+        "route_start": "Starting city",
+        "route_destination": "Destination city",
+        "route_depart_now": "Leave now",
+        "route_depart_date": "Departure date (origin local time)",
+        "route_depart_time": "Departure time",
+        "route_search": "Get route and weather",
+        "route_location_error": "Could not find the start or destination. Enter a city; add its region or country after a comma to disambiguate.",
+        "route_error": "Could not load the route or along-route forecast. Please try again.",
+        "route_distance": "Route distance",
+        "route_duration": "Estimated drive",
+        "route_departure": "Departure",
+        "route_weather_at": "Forecast",
+        "route_point": "Route point",
+        "route_eta": "Estimated time",
+        "route_point_start": "Start",
+        "route_point_one": "One-third along",
+        "route_point_two": "Two-thirds along",
+        "route_point_end": "Destination",
+        "uv_index": "UV index",
+        "uv_low": "Low",
+        "uv_moderate": "Moderate",
+        "uv_high": "High",
+        "uv_very_high": "Very high",
+        "uv_extreme": "Extreme",
+        "air_unavailable": "PM2.5/UV data is unavailable; this does not mean the air is clean.",
+        "pm25_unavailable": "PM2.5 data is currently unavailable; this does not mean the air is clean.",
+        "uv_unavailable": "The UV index is currently unavailable.",
+        "pm25_explanation": "PM2.5 is fine-particle concentration (µg/m³); higher values mean more particle pollution. This is a current model estimate, not an official AQI.",
+        "uv_explanation": "The UV index estimates sun-related UV risk: 0–2 low, 3–5 moderate, 6–7 high, 8–10 very high, 11+ extreme.",
+        "forecast_fallback": "The primary forecast source is unavailable; showing a fallback forecast.",
+        "crosscheck_unavailable": "Secondary model checks are currently unavailable.",
+        "forecast_note": "These values are forecasts, not verified ground observations.",
+        "data_age": "Fetched {minutes} min ago.",
         "favorite_add": "☆ Add to favorites",
         "favorite_remove": "★ Remove from favorites",
         "saved_locations": "Favorites and recent locations",
@@ -471,6 +596,45 @@ OZELLIK_METINLERI = {
     "العربية": {
         "source": "مصدر البيانات",
         "updated": "آخر تحديث",
+        "personal_settings": "الإعدادات الشخصية",
+        "unit_system": "نظام الوحدات",
+        "metric_units": "متري (°C، كم/س)",
+        "imperial_units": "إنجليزي (°F، ميل/س)",
+        "route_weather": "الطقس على الطريق",
+        "route_help": "يُحسب الطريق عبر OSRM/OpenStreetMap والتوقعات عبر Open-Meteo. تُرسل إحداثيات البداية والوجهة ونقاط الطريق إلى هذه الخدمات. بيانات الخريطة: © مساهمو OpenStreetMap.",
+        "route_start": "مدينة الانطلاق",
+        "route_destination": "مدينة الوصول",
+        "route_depart_now": "انطلق الآن",
+        "route_depart_date": "تاريخ الانطلاق (بالتوقيت المحلي لمدينة البداية)",
+        "route_depart_time": "وقت الانطلاق",
+        "route_search": "اعرض الطريق والطقس",
+        "route_location_error": "لم نعثر على مدينة الانطلاق أو الوصول. اكتب اسم المدينة، وأضف المنطقة أو البلد بعد فاصلة لتحديدها.",
+        "route_error": "تعذر تحميل الطريق أو توقعات الطقس عليه. حاول مرة أخرى لاحقاً.",
+        "route_distance": "مسافة الطريق",
+        "route_duration": "مدة القيادة التقريبية",
+        "route_departure": "الانطلاق",
+        "route_weather_at": "التوقع",
+        "route_point": "نقطة الطريق",
+        "route_eta": "الوقت المتوقع",
+        "route_point_start": "البداية",
+        "route_point_one": "ثلث الطريق",
+        "route_point_two": "ثلثا الطريق",
+        "route_point_end": "الوصول",
+        "uv_index": "مؤشر UV",
+        "uv_low": "منخفض",
+        "uv_moderate": "متوسط",
+        "uv_high": "مرتفع",
+        "uv_very_high": "مرتفع جداً",
+        "uv_extreme": "شديد",
+        "air_unavailable": "بيانات PM2.5 أو UV غير متاحة؛ وهذا لا يعني أن الهواء نظيف.",
+        "pm25_unavailable": "بيانات PM2.5 غير متاحة حالياً؛ وهذا لا يعني أن الهواء نظيف.",
+        "uv_unavailable": "مؤشر UV غير متاح حالياً.",
+        "pm25_explanation": "يقيس PM2.5 تركيز الجسيمات الدقيقة (µg/m³)؛ وكلما ارتفعت القيمة زاد تلوث الجسيمات. هذه قيمة نموذجية حالية وليست مؤشر AQI رسمياً.",
+        "uv_explanation": "يقدّر مؤشر UV خطر الأشعة فوق البنفسجية: 0–2 منخفض، 3–5 متوسط، 6–7 مرتفع، 8–10 مرتفع جداً، و11+ شديد.",
+        "forecast_fallback": "مصدر التوقع الأساسي غير متاح؛ يتم عرض توقع بديل.",
+        "crosscheck_unavailable": "مقارنة نماذج الطقس الإضافية غير متاحة حالياً.",
+        "forecast_note": "هذه القيم توقعات وليست قياسات مؤكدة من الأرض.",
+        "data_age": "منذ جلب البيانات: {minutes} دقيقة.",
         "favorite_add": "☆ أضف إلى المفضلة",
         "favorite_remove": "★ إزالة من المفضلة",
         "saved_locations": "المفضلة والمواقع الأخيرة",
@@ -806,6 +970,153 @@ def _strict_konum_bul(sehir: str, api_dil: str = "tr") -> list:
 
     return sorted(toplanan, key=lambda x: -(x.get("population") or 0))
 
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _yol_rotasi_al(baslangic_enlem: float, baslangic_boylam: float, varis_enlem: float, varis_boylam: float) -> dict:
+    koordinatlar = f"{baslangic_boylam},{baslangic_enlem};{varis_boylam},{varis_enlem}"
+    url = f"https://router.project-osrm.org/route/v1/driving/{koordinatlar}?overview=full&geometries=geojson&steps=false"
+    response = requests.get(
+        url,
+        headers={"User-Agent": "ATMOS-AI/1.0"},
+        timeout=12,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    rotalar = payload.get("routes") or []
+    if payload.get("code") != "Ok" or not rotalar:
+        raise ValueError("A road route could not be found for these locations.")
+
+    rota = rotalar[0]
+    geometri = rota.get("geometry", {}).get("coordinates", [])
+    if len(geometri) < 2:
+        raise ValueError("The route provider returned no usable route geometry.")
+    return {
+        "distance_km": float(rota["distance"]) / 1000,
+        "duration_seconds": int(rota["duration"]),
+        "coordinates": geometri,
+    }
+
+
+def _rota_konum_adaylari_bul(sorgu: str, api_dil: str) -> list:
+    bolumler = [bolum.strip() for bolum in sorgu.split(",") if bolum.strip()]
+    if not bolumler:
+        return []
+    adaylar = _strict_konum_bul(bolumler[0], api_dil)
+    if len(bolumler) == 1:
+        return adaylar
+
+    niteleyici = _metin_normalize(" ".join(bolumler[1:]))
+    uygunlar = [
+        aday for aday in adaylar
+        if niteleyici in _metin_normalize(
+            " ".join((aday.get("admin1", ""), aday.get("admin2", ""), aday.get("country", "")))
+        )
+    ]
+    return uygunlar
+
+
+def _rota_ornek_noktalari(koordinatlar: list) -> tuple:
+    noktalar = [(float(lon), float(lat)) for lon, lat in koordinatlar]
+    if len(noktalar) < 2:
+        raise ValueError("The route needs at least two coordinates.")
+
+    yaricap_km = 6371.0
+    toplam_mesafeler = [0.0]
+    for (lon1, lat1), (lon2, lat2) in zip(noktalar, noktalar[1:]):
+        lat_farki = math.radians(lat2 - lat1)
+        lon_farki = math.radians(lon2 - lon1)
+        a = (
+            math.sin(lat_farki / 2) ** 2
+            + math.cos(math.radians(lat1))
+            * math.cos(math.radians(lat2))
+            * math.sin(lon_farki / 2) ** 2
+        )
+        a = min(1.0, max(0.0, a))
+        toplam_mesafeler.append(
+            toplam_mesafeler[-1] + 2 * yaricap_km * math.asin(math.sqrt(a))
+        )
+
+    toplam_mesafe = toplam_mesafeler[-1]
+    if toplam_mesafe <= 0:
+        raise ValueError("The route has no measurable distance.")
+    ornekler = []
+    for oran in (0.0, 1 / 3, 2 / 3, 1.0):
+        hedef_mesafe = toplam_mesafe * oran
+        sonraki = next(
+            (i for i, mesafe in enumerate(toplam_mesafeler) if mesafe >= hedef_mesafe),
+            len(noktalar) - 1,
+        )
+        onceki = max(0, sonraki - 1)
+        aralik = toplam_mesafeler[sonraki] - toplam_mesafeler[onceki]
+        pay = 0.0 if aralik == 0 else (hedef_mesafe - toplam_mesafeler[onceki]) / aralik
+        lon = noktalar[onceki][0] + (noktalar[sonraki][0] - noktalar[onceki][0]) * pay
+        lat = noktalar[onceki][1] + (noktalar[sonraki][1] - noktalar[onceki][1]) * pay
+        ornekler.append((oran, lon, lat))
+    return tuple(ornekler)
+
+
+@st.cache_data(ttl=540, show_spinner=False)
+def _rota_hava_verilerini_al(
+    rota_noktalari: tuple,
+    rota_suresi_saniye: int,
+    cikis_yerel_iso: str,
+    hemen_cik: bool,
+) -> list:
+    enlemler = ",".join(f"{nokta[2]:.5f}" for nokta in rota_noktalari)
+    boylamlar = ",".join(f"{nokta[1]:.5f}" for nokta in rota_noktalari)
+    url = (
+        "https://api.open-meteo.com/v1/forecast"
+        f"?latitude={enlemler}&longitude={boylamlar}"
+        "&hourly=temperature_2m,precipitation_probability,wind_speed_10m,weather_code"
+        "&forecast_days=7&timezone=auto"
+    )
+    response = requests.get(url, timeout=12)
+    response.raise_for_status()
+    payload = response.json()
+    forecasts = payload if isinstance(payload, list) else [payload]
+    if len(forecasts) != len(rota_noktalari):
+        raise ValueError("The forecast provider returned an unexpected number of route locations.")
+
+    if hemen_cik:
+        cikis_utc = datetime.now(timezone.utc)
+    else:
+        cikis_yerel = datetime.fromisoformat(cikis_yerel_iso)
+        baslangic_offset = int(forecasts[0].get("utc_offset_seconds", 0))
+        cikis_yerel = cikis_yerel.replace(
+            tzinfo=timezone(timedelta(seconds=baslangic_offset))
+        )
+        cikis_utc = cikis_yerel.astimezone(timezone.utc)
+
+    sonuc = []
+    for nokta, forecast in zip(rota_noktalari, forecasts):
+        hourly = forecast.get("hourly") or {}
+        zamanlar = hourly.get("time") or []
+        if not zamanlar:
+            raise ValueError("Hourly weather data is unavailable for one route location.")
+
+        eta_utc = cikis_utc + timedelta(seconds=rota_suresi_saniye * nokta[0])
+        yerel_offset = int(forecast.get("utc_offset_seconds", 0))
+        eta_yerel = (eta_utc + timedelta(seconds=yerel_offset)).replace(tzinfo=None)
+        en_yakin = min(
+            range(len(zamanlar)),
+            key=lambda index: abs(datetime.fromisoformat(zamanlar[index]) - eta_yerel),
+        )
+        if abs(datetime.fromisoformat(zamanlar[en_yakin]) - eta_yerel) > timedelta(hours=1):
+            raise ValueError("The selected departure time is outside the available forecast window.")
+
+        sonuc.append({
+            "fraction": nokta[0],
+            "latitude": nokta[2],
+            "longitude": nokta[1],
+            "eta": eta_yerel.strftime("%H:%M"),
+            "temperature_c": hourly["temperature_2m"][en_yakin],
+            "precipitation_probability": hourly["precipitation_probability"][en_yakin],
+            "wind_speed_kmh": hourly["wind_speed_10m"][en_yakin],
+            "weather_code": hourly["weather_code"][en_yakin],
+        })
+    return sonuc
+
+
 def _derece_to_yon(derece: float) -> str:
     yonler = ["K", "KD", "D", "GD", "G", "GB", "B", "KB"]
     return f"{derece}° {yonler[round(derece / 45) % 8]}"
@@ -1113,7 +1424,7 @@ def _paralel_veri_cek_koordinat(enlem: float, boylam: float, tam_ad: str, rakim:
     )
     air_url = (
         f"https://air-quality-api.open-meteo.com/v1/air-quality?latitude={enlem}&longitude={boylam}"
-        "&current=pm10,pm2_5,uv_index"
+        "&current=pm10,pm2_5,uv_index&timezone=auto"
     )
 
     with ThreadPoolExecutor(max_workers=4) as executor:
@@ -1134,8 +1445,10 @@ def _paralel_veri_cek_koordinat(enlem: float, boylam: float, tam_ad: str, rakim:
         try:
             hava_yaniti = f_air.result()
             hava_veri = {} if hava_yaniti.get("error") else hava_yaniti.get("current", {})
+            hava_servis_hatasi = bool(hava_yaniti.get("error"))
         except (requests.RequestException, ValueError, TypeError):
             hava_veri = {}
+            hava_servis_hatasi = True
         ecmwf_veri = f_ecmwf.result()
         met_veri = f_met.result() if f_met is not None else None
 
@@ -1268,14 +1581,32 @@ def _paralel_veri_cek_koordinat(enlem: float, boylam: float, tam_ad: str, rakim:
     ):
         kaynaklar.append("MET Norway cross-check")
     veri_kaynagi = " + ".join(kaynaklar)
+    ecmwf_durumu = "available" if ecmwf_veri.get("sicaklik") is not None else "unavailable"
+    met_durumu = (
+        "available" if met_veri and met_veri.get("sicaklik") is not None else "unavailable"
+    )
+    hava_verisi_var = any(
+        hava_veri.get(alan) is not None for alan in ("pm2_5", "uv_index")
+    )
+    hava_kalite_durumu = (
+        "available" if hava_verisi_var
+        else "service_unavailable" if hava_servis_hatasi
+        else "no_data"
+    )
+    pm25_rapor = hava_veri.get("pm2_5")
+    uv_rapor = hava_veri.get("uv_index")
+    if pm25_rapor is None:
+        pm25_rapor = "unavailable"
+    if uv_rapor is None:
+        uv_rapor = "unavailable"
     metin_rapor = (
         f"DATA SOURCE: {veri_kaynagi}; values are forecasts, not verified observations\n"
         f"LOCATION: {tam_ad} (Local Time: {cur['time'].split('T')[1]}, Elevation: {rakim}m)\n"
         f"CURRENT: Temp {cur['temperature_2m']}°C, Feels Like {cur['apparent_temperature']}°C, Humidity {cur['relative_humidity_2m']}%, "
         f"Pressure {cur['pressure_msl']} hPa, Wind {cur['wind_speed_10m']} km/h ({_derece_to_yon(cur['wind_direction_10m'])}), "
-        f"PM2.5: {hava_veri.get('pm2_5', 'N/A')} µg/m³, UV: {hava_veri.get('uv_index', 'N/A')}\n"
-        + f"GLOBAL CROSS-CHECK: {ecmwf_veri}\n"
-        + (f"OFFICIAL CROSS-CHECK: {met_veri}\n" if met_veri else "")
+        f"PM2.5: {pm25_rapor} µg/m³, UV index: {uv_rapor}\n"
+        + f"ECMWF IFS cross-check: {ecmwf_durumu}\n"
+        + (f"MET Norway cross-check: {met_durumu}\n" if met_veri else "")
         + "HOURLY:\n"
         + "\n".join(saatlik_metin[:12])
         + "\n7-DAY:\n"
@@ -1294,8 +1625,11 @@ def _paralel_veri_cek_koordinat(enlem: float, boylam: float, tam_ad: str, rakim:
         "ruzgar": round(cur["wind_speed_10m"]),
         "ruzgar_yon": _derece_to_yon(cur["wind_direction_10m"]),
         "basinc": round(cur["pressure_msl"]),
-        "pm25": hava_veri.get("pm2_5", "N/A"),
-        "uv": hava_veri.get("uv_index", "N/A"),
+        "pm25": hava_veri.get("pm2_5"),
+        "uv": hava_veri.get("uv_index"),
+        "hava_kalite_durumu": hava_kalite_durumu,
+        "pm25_available": hava_veri.get("pm2_5") is not None,
+        "uv_available": hava_veri.get("uv_index") is not None,
         "hi": gunluk_liste[0]["max"],
         "lo": gunluk_liste[0]["min"],
         "tema": tema,
@@ -1307,7 +1641,12 @@ def _paralel_veri_cek_koordinat(enlem: float, boylam: float, tam_ad: str, rakim:
         "met_veri": met_veri,
         "ecmwf_veri": ecmwf_veri,
         "veri_kaynagi": veri_kaynagi,
+        "yedek_kaynak_kullanildi": yedek_kaynak_kullanildi,
+        "ecmwf_crosscheck_available": ecmwf_durumu == "available",
+        "met_crosscheck_available": met_durumu == "available",
+        "met_crosscheck_applicable": country_code == "NO",
         "guncelleme_zamani": datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z"),
+        "veri_zamani_epoch": time.time(),
         "dil_adi": dil_adi
     }
 
@@ -2093,7 +2432,13 @@ td {{ background: {p['card']} !important; color: {p['ink']} !important; padding:
 </style>
 <div class="ed-fx">{fx_html}</div>""", unsafe_allow_html=True)
 
-def _saatlik_analiz_grafigi(saatlik_liste: list, tema: str, dp: dict, is_day: bool = True):
+def _saatlik_analiz_grafigi(
+    saatlik_liste: list,
+    tema: str,
+    dp: dict,
+    is_day: bool = True,
+    birim_sistemi: str = "metric",
+):
     df = pd.DataFrame(saatlik_liste)
     if df.empty:
         return go.Figure()
@@ -2106,8 +2451,19 @@ def _saatlik_analiz_grafigi(saatlik_liste: list, tema: str, dp: dict, is_day: bo
     sic_renk = "#fbbf24" if koyu_tema else "#c2410c"
     his_renk = "#38bdf8" if koyu_tema else "#0369a1"
     wind_fill = "rgba(56,189,248,0.38)" if koyu_tema else "rgba(2,132,199,0.26)"
-    sicakliklar = pd.to_numeric(df["sicaklik"], errors="coerce")
-    hissedilenler = pd.to_numeric(df["hissedilen"], errors="coerce")
+    sicakliklar = pd.to_numeric(df["sicaklik"], errors="coerce").map(
+        lambda value: _sicaklik_birim(value, birim_sistemi) if pd.notna(value) else value
+    )
+    hissedilenler = pd.to_numeric(df["hissedilen"], errors="coerce").map(
+        lambda value: _sicaklik_birim(value, birim_sistemi) if pd.notna(value) else value
+    )
+    sic_birim = "°F" if birim_sistemi == "imperial" else "°C"
+    ruzgar_birim = "mph" if birim_sistemi == "imperial" else "km/h"
+    grafik_dp = {
+        key: value.replace("°C", sic_birim).replace("km/h", ruzgar_birim)
+        for key, value in dp.items()
+        if isinstance(value, str)
+    }
     min_sicaklik = min(float(sicakliklar.min()), float(hissedilenler.min()))
     max_sicaklik = max(float(sicakliklar.max()), float(hissedilenler.max()))
     sicaklik_pay = max(2.0, (max_sicaklik - min_sicaklik) * 0.12)
@@ -2127,14 +2483,14 @@ def _saatlik_analiz_grafigi(saatlik_liste: list, tema: str, dp: dict, is_day: bo
         go.Scatter(
             x=saatler,
             y=sicakliklar,
-            name=dp["grafik_sic"],
+            name=grafik_dp["grafik_sic"],
             mode="lines+markers+text",
             text=[f"{deger:.0f}°" if i % 4 == 0 else "" for i, deger in enumerate(sicakliklar)],
             textposition="top center",
             textfont=dict(size=10, color=yazi_rengi),
             line=dict(color=sic_renk, width=3, shape="spline"),
             marker=dict(size=6, color=sic_renk, line=dict(width=1, color=kart_bg)),
-            hovertemplate="%{x}<br>%{y:.1f}°C<extra>" + dp["grafik_sic"] + "</extra>",
+            hovertemplate=f"%{{x}}<br>%{{y:.1f}}{sic_birim}<extra>" + grafik_dp["grafik_sic"] + "</extra>",
         ),
         row=1,
         col=1,
@@ -2143,10 +2499,10 @@ def _saatlik_analiz_grafigi(saatlik_liste: list, tema: str, dp: dict, is_day: bo
         go.Scatter(
             x=saatler,
             y=hissedilenler,
-            name=dp["grafik_his"],
+            name=grafik_dp["grafik_his"],
             mode="lines",
             line=dict(color=his_renk, width=2, dash="dot", shape="spline"),
-            hovertemplate="%{x}<br>%{y:.1f}°C<extra>" + dp["grafik_his"] + "</extra>",
+            hovertemplate=f"%{{x}}<br>%{{y:.1f}}{sic_birim}<extra>" + grafik_dp["grafik_his"] + "</extra>",
         ),
         row=1,
         col=1,
@@ -2154,11 +2510,13 @@ def _saatlik_analiz_grafigi(saatlik_liste: list, tema: str, dp: dict, is_day: bo
     fig.add_trace(
         go.Bar(
             x=saatler,
-            y=pd.to_numeric(df["ruzgar"], errors="coerce"),
-            name=dp["grafik_ruzgar"],
+            y=pd.to_numeric(df["ruzgar"], errors="coerce").map(
+                lambda value: _ruzgar_birim(value, birim_sistemi) if pd.notna(value) else value
+            ),
+            name=grafik_dp["grafik_ruzgar"],
             marker_color=wind_fill,
             marker_line_width=0,
-            hovertemplate="%{x}<br>%{y:.0f} km/h<extra>" + dp["grafik_ruzgar"] + "</extra>",
+            hovertemplate=f"%{{x}}<br>%{{y:.0f}} {ruzgar_birim}<extra>" + grafik_dp["grafik_ruzgar"] + "</extra>",
         ),
         row=2,
         col=1,
@@ -2202,7 +2560,7 @@ def _saatlik_analiz_grafigi(saatlik_liste: list, tema: str, dp: dict, is_day: bo
         tickangle=0,
     )
     fig.update_yaxes(
-        title_text="°C",
+        title_text=sic_birim,
         title_font=dict(color=yazi_rengi),
         tickfont=dict(color=yazi_rengi),
         range=[min_sicaklik - sicaklik_pay, max_sicaklik + sicaklik_pay],
@@ -2213,7 +2571,7 @@ def _saatlik_analiz_grafigi(saatlik_liste: list, tema: str, dp: dict, is_day: bo
         col=1,
     )
     fig.update_yaxes(
-        title_text="km/h",
+        title_text=ruzgar_birim,
         title_font=dict(color=yazi_rengi),
         tickfont=dict(color=yazi_rengi),
         rangemode="tozero",
@@ -2226,7 +2584,13 @@ def _saatlik_analiz_grafigi(saatlik_liste: list, tema: str, dp: dict, is_day: bo
     return fig
 
 
-def _haftalik_analiz_grafigi(gunluk_liste: list, tema: str, dp: dict, is_day: bool = True):
+def _haftalik_analiz_grafigi(
+    gunluk_liste: list,
+    tema: str,
+    dp: dict,
+    is_day: bool = True,
+    birim_sistemi: str = "metric",
+):
     df = pd.DataFrame(gunluk_liste)
     if df.empty:
         return go.Figure()
@@ -2240,8 +2604,18 @@ def _haftalik_analiz_grafigi(gunluk_liste: list, tema: str, dp: dict, is_day: bo
     min_renk = "#38bdf8" if koyu_tema else "#0369a1"
     yagis_renk = "rgba(167,139,250,0.72)" if koyu_tema else "rgba(79,70,229,0.55)"
     gunler = df["gun"].astype(str).tolist()
-    minimumlar = pd.to_numeric(df["min"], errors="coerce")
-    maksimumlar = pd.to_numeric(df["max"], errors="coerce")
+    minimumlar = pd.to_numeric(df["min"], errors="coerce").map(
+        lambda value: _sicaklik_birim(value, birim_sistemi) if pd.notna(value) else value
+    )
+    maksimumlar = pd.to_numeric(df["max"], errors="coerce").map(
+        lambda value: _sicaklik_birim(value, birim_sistemi) if pd.notna(value) else value
+    )
+    sic_birim = "°F" if birim_sistemi == "imperial" else "°C"
+    grafik_dp = {
+        key: value.replace("°C", sic_birim)
+        for key, value in dp.items()
+        if isinstance(value, str)
+    }
     alt_sicaklik = min(float(minimumlar.min()), float(maksimumlar.min()))
     ust_sicaklik = max(float(minimumlar.max()), float(maksimumlar.max()))
     sicaklik_pay = max(2.0, (ust_sicaklik - alt_sicaklik) * 0.12)
@@ -2257,11 +2631,11 @@ def _haftalik_analiz_grafigi(gunluk_liste: list, tema: str, dp: dict, is_day: bo
         go.Scatter(
             x=gunler,
             y=maksimumlar,
-            name=dp["grafik_maks"],
+            name=grafik_dp["grafik_maks"],
             mode="lines+markers",
             line=dict(color=max_renk, width=3, shape="spline"),
             marker=dict(size=8, color=max_renk, line=dict(width=1, color=kart_bg)),
-            hovertemplate="%{x}<br>%{y:.1f}°C<extra>" + dp["grafik_maks"] + "</extra>",
+            hovertemplate=f"%{{x}}<br>%{{y:.1f}}{sic_birim}<extra>" + grafik_dp["grafik_maks"] + "</extra>",
         ),
         row=1,
         col=1,
@@ -2270,13 +2644,13 @@ def _haftalik_analiz_grafigi(gunluk_liste: list, tema: str, dp: dict, is_day: bo
         go.Scatter(
             x=gunler,
             y=minimumlar,
-            name=dp["grafik_min"],
+            name=grafik_dp["grafik_min"],
             mode="lines+markers",
             line=dict(color=min_renk, width=2.5, shape="spline"),
             marker=dict(size=7, color=min_renk, line=dict(width=1, color=kart_bg)),
             fill="tonexty",
             fillcolor="rgba(56,189,248,0.12)" if koyu_tema else "rgba(14,116,144,0.10)",
-            hovertemplate="%{x}<br>%{y:.1f}°C<extra>" + dp["grafik_min"] + "</extra>",
+            hovertemplate=f"%{{x}}<br>%{{y:.1f}}{sic_birim}<extra>" + grafik_dp["grafik_min"] + "</extra>",
         ),
         row=1,
         col=1,
@@ -2320,7 +2694,7 @@ def _haftalik_analiz_grafigi(gunluk_liste: list, tema: str, dp: dict, is_day: bo
     fig.update_xaxes(row=1, col=1, showticklabels=False)
     fig.update_xaxes(row=2, col=1, tickangle=0)
     fig.update_yaxes(
-        title_text="°C",
+        title_text=sic_birim,
         title_font=dict(color=yazi_rengi),
         tickfont=dict(color=yazi_rengi),
         range=[alt_sicaklik - sicaklik_pay, ust_sicaklik + sicaklik_pay],
@@ -2604,7 +2978,13 @@ def _sesli_metin_hazirla(metin: str, dil_adi: str = "Türkçe") -> str:
     return temiz
 
 
-def _hava_ozet_sesli(v: dict, dp: dict, ui: dict, dil_adi: str) -> str:
+def _hava_ozet_sesli(
+    v: dict,
+    dp: dict,
+    ui: dict,
+    dil_adi: str,
+    birim_sistemi: str = "metric",
+) -> str:
     if not v:
         return _sesli_selam_olustur("...", dil_adi, dp)
     ikon_temasi = _gunduz_gece_temasi(v.get("tema", "sun"), bool(v.get("is_day", True)))
@@ -2613,19 +2993,33 @@ def _hava_ozet_sesli(v: dict, dp: dict, ui: dict, dil_adi: str) -> str:
     uyarilar = _saatlik_uyarilar(v.get("saatlik", []), v.get("tema", ""))
     yarin = v["gunluk"][1] if len(v.get("gunluk", [])) > 1 else None
     en_iyi = _en_iyi_disari_penceresi(v.get("yarin_saatlik", [])) if yarin else None
+    sicaklik = _sicaklik_birim(v["sicaklik"], birim_sistemi)
+    hissedilen = _sicaklik_birim(v["hissedilen"], birim_sistemi)
+    ruzgar = _ruzgar_birim(v["ruzgar"], birim_sistemi)
+    sicaklik_tam_birim = "Fahrenheit" if birim_sistemi == "imperial" else "Celsius"
+    ruzgar_tam_birim = "miles per hour" if birim_sistemi == "imperial" else "kilometers per hour"
+    if dil_adi == "Türkçe":
+        sicaklik_tam_birim = "Fahrenhayt" if birim_sistemi == "imperial" else "Santigrat"
+        ruzgar_tam_birim = "mil" if birim_sistemi == "imperial" else "kilometre"
+    elif dil_adi == "العربية":
+        sicaklik_tam_birim = "فهرنهايت" if birim_sistemi == "imperial" else "مئوية"
+        ruzgar_tam_birim = "ميل بالساعة" if birim_sistemi == "imperial" else "كيلومتر بالساعة"
+        ruzgar_tam_birim = "ميل بالساعة" if birim_sistemi == "imperial" else "كيلومتر بالساعة"
 
     if dil_adi == "Türkçe":
         parcalar = [
-            f"{sehir_kisa} şehrinde şu an hava {durum.lower()} ve {v['sicaklik']} derece.",
-            f"Hissedilen sıcaklık {v['hissedilen']} derece, rüzgar saatte {v['ruzgar']} kilometre.",
+            f"{sehir_kisa} şehrinde şu an hava {durum.lower()} ve {sicaklik} derece {sicaklik_tam_birim}.",
+            f"Hissedilen sıcaklık {hissedilen} derece {sicaklik_tam_birim}, rüzgar saatte {ruzgar} {ruzgar_tam_birim}.",
         ]
         if uyarilar["rain_now"] or uyarilar["rain"]:
             parcalar.append("Önümüzdeki saatlerde yağmur ihtimali var, yanınıza şemsiye almanız iyi olur.")
         elif uyarilar["snow_now"] or uyarilar["snow"]:
             parcalar.append("Önümüzdeki saatlerde kar yağışı görünüyor, kalın giyinin.")
         if yarin:
+            min_sicaklik = _sicaklik_birim(yarin["min"], birim_sistemi)
+            max_sicaklik = _sicaklik_birim(yarin["max"], birim_sistemi)
             parcalar.append(
-                f"Yarın en düşük {yarin['min']}, en yüksek {yarin['max']} derece ve yağış ihtimali yüzde {yarin['yagis']}."
+                f"Yarın en düşük {min_sicaklik}, en yüksek {max_sicaklik} derece {sicaklik_tam_birim} ve yağış ihtimali yüzde {yarin['yagis']}."
             )
             if en_iyi:
                 parcalar.append(
@@ -2635,29 +3029,33 @@ def _hava_ozet_sesli(v: dict, dp: dict, ui: dict, dil_adi: str) -> str:
 
     if dil_adi == "العربية":
         parcalar = [
-            f"هلأ بـ{sehir_kisa} الجو {durum} والحرارة {v['sicaklik']} درجة.",
-            f"الحرارة المحسوسة {v['hissedilen']} درجة، والهوا سرعته {v['ruzgar']} كيلومتر بالساعة.",
+            f"هلأ بـ{sehir_kisa} الجو {durum} والحرارة {sicaklik} درجة {sicaklik_tam_birim}.",
+            f"الحرارة المحسوسة {hissedilen} درجة {sicaklik_tam_birim}، والهوا سرعته {ruzgar} {ruzgar_tam_birim}.",
         ]
         if uyarilar["rain_now"] or uyarilar["rain"]:
             parcalar.append("ممكن تمطر بالساعات الجاية، خذ معك شمسية.")
         elif uyarilar["snow_now"] or uyarilar["snow"]:
             parcalar.append("مبين في تلج قريب، البس منيح.")
         if yarin:
-            parcalar.append(f"بكرا الحرارة بين {yarin['min']} و{yarin['max']} درجة، واحتمال المطر {yarin['yagis']} بالمية.")
+            min_sicaklik = _sicaklik_birim(yarin["min"], birim_sistemi)
+            max_sicaklik = _sicaklik_birim(yarin["max"], birim_sistemi)
+            parcalar.append(f"بكرا الحرارة بين {min_sicaklik} و{max_sicaklik} درجة {sicaklik_tam_birim}، واحتمال المطر {yarin['yagis']} بالمية.")
             if en_iyi:
                 parcalar.append(f"أريح وقت تطلع فيه من الساعة {en_iyi['baslangic']} للساعة {en_iyi['bitis']}.")
         return _sesli_metin_hazirla(" ".join(parcalar), dil_adi)
 
     en_parcalar = [
-        f"In {sehir_kisa}, it is currently {durum} and {v['sicaklik']} degrees.",
-        f"It feels like {v['hissedilen']} degrees, with wind at {v['ruzgar']} kilometers per hour.",
+        f"In {sehir_kisa}, it is currently {durum} and {sicaklik} degrees {sicaklik_tam_birim}.",
+        f"It feels like {hissedilen} degrees {sicaklik_tam_birim}, with wind at {ruzgar} {ruzgar_tam_birim}.",
     ]
     if uyarilar["rain_now"] or uyarilar["rain"]:
         en_parcalar.append("Rain is expected in the coming hours, so take an umbrella.")
     elif uyarilar["snow_now"] or uyarilar["snow"]:
         en_parcalar.append("Snow is expected soon, so dress warmly.")
     if yarin:
-        en_parcalar.append(f"Tomorrow will range from {yarin['min']} to {yarin['max']} degrees with {yarin['yagis']} percent rain chance.")
+        min_sicaklik = _sicaklik_birim(yarin["min"], birim_sistemi)
+        max_sicaklik = _sicaklik_birim(yarin["max"], birim_sistemi)
+        en_parcalar.append(f"Tomorrow will range from {min_sicaklik} to {max_sicaklik} degrees {sicaklik_tam_birim} with {yarin['yagis']} percent rain chance.")
         if en_iyi:
             en_parcalar.append(f"The best time to go outside is between {en_iyi['baslangic']} and {en_iyi['bitis']}.")
     ingilizce_ozet = " ".join(en_parcalar)
@@ -2723,14 +3121,23 @@ def _ses_kaydini_metne_cevir(
     return ""
 
 
-def _sesli_ajan_yanitla(kullanici_metni: str, mevcut_veri: dict, gecmis: list, dil_adi: str, dp: dict, ui: dict, aktif_bcp47: str = "") -> dict:
+def _sesli_ajan_yanitla(
+    kullanici_metni: str,
+    mevcut_veri: dict,
+    gecmis: list,
+    dil_adi: str,
+    dp: dict,
+    ui: dict,
+    aktif_bcp47: str = "",
+    birim_sistemi: str = "metric",
+) -> dict:
     kullanici_metni = (kullanici_metni or "").strip()
     varsayilan_kod = aktif_bcp47 or _ses_dili_kodu(dil_adi)
     if not kullanici_metni:
         return {"reply": ui["voice_no_speech"], "end_call": False, "new_data": None, "new_location": None, "reply_lang": varsayilan_kod, "audio_b64": "", "audio_mime": "audio/wav"}
 
     if not API_KEY:
-        ozet = _hava_ozet_sesli(mevcut_veri, dp, ui, dil_adi)
+        ozet = _hava_ozet_sesli(mevcut_veri, dp, ui, dil_adi, birim_sistemi)
         return {
             "reply": ozet,
             "end_call": False,
@@ -2742,7 +3149,10 @@ def _sesli_ajan_yanitla(kullanici_metni: str, mevcut_veri: dict, gecmis: list, d
         }
 
     def _model_cagir(veri_dict: dict, sehir_arandi: bool = False) -> dict:
-        rapor = veri_dict["metin_rapor"] if veri_dict else "No city loaded yet."
+        rapor = (
+            _metin_rapor_birimlendir(veri_dict["metin_rapor"], birim_sistemi)
+            if veri_dict else "No city loaded yet."
+        )
         sehir_adi = veri_dict["tam_ad"] if veri_dict else "None"
         son_gecmis = "\n".join([f"{m['role']}: {m['text']}" for m in (gecmis or [])[-6:]])
         prompt = (
@@ -2764,6 +3174,8 @@ def _sesli_ajan_yanitla(kullanici_metni: str, mevcut_veri: dict, gecmis: list, d
             "6. Sound like a helpful friend, not a forecast bulletin: answer the question first, avoid repeated greetings, and do not pad with filler.\n"
             "7. For Arabic, always use everyday colloquial Arabic, not Modern Standard Arabic. Match the caller's dialect when clear; if unclear, use simple, broadly understood Levantine Arabic. Keep replies short and easy to say aloud.\n"
             "8. Return ONLY valid JSON with keys: city_to_lookup (string or null), reply_lang (string BCP-47 code), reply_lang_name (string), end_call (boolean), reply (string).\n\n"
+            f"MEASUREMENT SYSTEM: Use the units in the telemetry without converting them: "
+            f"{'degrees Fahrenheit and miles per hour' if birim_sistemi == 'imperial' else 'degrees Celsius and kilometers per hour'}.\n"
             f"CURRENT LOADED CITY: {sehir_adi}\n"
             f"TELEMETRY:\n{rapor}\n\n"
             f"RECENT CALL HISTORY:\n{son_gecmis}\n\n"
@@ -2792,7 +3204,9 @@ def _sesli_ajan_yanitla(kullanici_metni: str, mevcut_veri: dict, gecmis: list, d
 
     ilk = _model_cagir(mevcut_veri, sehir_arandi=False)
     if not ilk:
-        ozet = ui["voice_busy"] + " " + _hava_ozet_sesli(mevcut_veri, dp, ui, dil_adi)
+        ozet = ui["voice_busy"] + " " + _hava_ozet_sesli(
+            mevcut_veri, dp, ui, dil_adi, birim_sistemi
+        )
         audio_b64, audio_mime = _ses_sentezle_gemini(ozet, dp["prompt_dil"])
         return {
             "reply": ozet,
@@ -2823,7 +3237,9 @@ def _sesli_ajan_yanitla(kullanici_metni: str, mevcut_veri: dict, gecmis: list, d
             hedef_dil_adi = _bcp47_dil_adi(yanit_lang, dil_adi)
             yanit_metni = _sesli_metin_hazirla(ikinci.get("reply", ""), hedef_dil_adi)
             if not yanit_metni:
-                yanit_metni = _hava_ozet_sesli(yeni_veri, _dil_paketi_getir(hedef_dil_adi), ui, hedef_dil_adi)
+                yanit_metni = _hava_ozet_sesli(
+                    yeni_veri, _dil_paketi_getir(hedef_dil_adi), ui, hedef_dil_adi, birim_sistemi
+                )
             audio_b64, audio_mime = _ses_sentezle_gemini(yanit_metni, yanit_lang_ad)
             return {
                 "reply": yanit_metni,
@@ -2853,7 +3269,9 @@ def _sesli_ajan_yanitla(kullanici_metni: str, mevcut_veri: dict, gecmis: list, d
     hedef_dil_adi = _bcp47_dil_adi(yanit_lang, dil_adi)
     yanit_metni = _sesli_metin_hazirla(ilk.get("reply", ""), hedef_dil_adi)
     if not yanit_metni:
-        yanit_metni = _hava_ozet_sesli(mevcut_veri, _dil_paketi_getir(hedef_dil_adi), ui, hedef_dil_adi)
+        yanit_metni = _hava_ozet_sesli(
+            mevcut_veri, _dil_paketi_getir(hedef_dil_adi), ui, hedef_dil_adi, birim_sistemi
+        )
     audio_b64, audio_mime = _ses_sentezle_gemini(yanit_metni, yanit_lang_ad)
     return {
         "reply": yanit_metni,
@@ -2878,6 +3296,12 @@ if "son_sorgu" not in st.session_state:
     st.session_state.son_sorgu = "Ankara"
 if "son_dil" not in st.session_state:
     st.session_state.son_dil = "Türkçe"
+if "birim_sistemi" not in st.session_state:
+    st.session_state.birim_sistemi = "metric"
+if "son_birim_sistemi" not in st.session_state:
+    st.session_state.son_birim_sistemi = st.session_state.birim_sistemi
+if "rota_sonucu" not in st.session_state:
+    st.session_state.rota_sonucu = None
 if "aktif_konum_bilgi" not in st.session_state:
     st.session_state.aktif_konum_bilgi = None
 if "son_arama_olayi_id" not in st.session_state:
@@ -2934,6 +3358,18 @@ with h_col3:
 dp = _dil_paketi_getir(secili_dil)
 ui = OZELLIK_METINLERI.get(secili_dil, OZELLIK_METINLERI["English"])
 
+with st.expander(ui["personal_settings"], expanded=False):
+    st.radio(
+        ui["unit_system"],
+        options=("metric", "imperial"),
+        format_func=lambda value: ui["metric_units"] if value == "metric" else ui["imperial_units"],
+        horizontal=True,
+        key="birim_sistemi",
+    )
+if st.session_state.son_birim_sistemi != st.session_state.birim_sistemi:
+    st.session_state.son_birim_sistemi = st.session_state.birim_sistemi
+    st.session_state.son_analiz = ""
+
 with h_col2:
     arama_olayi = st.session_state.get("weather_location_search")
     arama_oneri_sorgusu = (
@@ -2985,6 +3421,30 @@ with st.expander(ui["map"], expanded=False):
         longitude=aktif_konum["longitude"],
         key="weather_map_picker"
     )
+
+with st.expander(ui["route_weather"], expanded=False):
+    with st.form("road_route_form"):
+        route_col_start, route_col_end = st.columns(2)
+        with route_col_start:
+            rota_baslangic = st.text_input(ui["route_start"], key="rota_baslangic_girdisi")
+        with route_col_end:
+            rota_varis = st.text_input(ui["route_destination"], key="rota_varis_girdisi")
+        rota_hemen_cik = st.checkbox(ui["route_depart_now"], value=True)
+        rota_tarih_col, rota_saat_col = st.columns(2)
+        with rota_tarih_col:
+            rota_cikis_tarihi = st.date_input(
+                ui["route_depart_date"],
+                value=datetime.now().date(),
+                disabled=rota_hemen_cik,
+            )
+        with rota_saat_col:
+            rota_cikis_saati = st.time_input(
+                ui["route_depart_time"],
+                value=datetime.now().replace(second=0, microsecond=0).time(),
+                disabled=rota_hemen_cik,
+            )
+        rota_gonderildi = st.form_submit_button(ui["route_search"])
+    st.caption(ui["route_help"])
 
 arama_yeni_olay = bool(
     arama_olayi
@@ -3104,6 +3564,55 @@ if OTOMATIK_YENILEME_SAYACI > st.session_state.son_otomatik_yenileme_sayaci:
                 ak.get("country_code", "")
             )
 
+if rota_gonderildi:
+    if not rota_baslangic.strip() or not rota_varis.strip():
+        st.session_state.rota_sonucu = None
+        st.warning(ui["route_location_error"])
+    else:
+        try:
+            with st.spinner(dp["yukleniyor"].format(sehir=ui["route_weather"])):
+                baslangic_adaylari = _rota_konum_adaylari_bul(
+                    rota_baslangic.strip(), dp["api_dil"]
+                )
+                varis_adaylari = _rota_konum_adaylari_bul(
+                    rota_varis.strip(), dp["api_dil"]
+                )
+                if not baslangic_adaylari or not varis_adaylari:
+                    st.session_state.rota_sonucu = None
+                    st.warning(ui["route_location_error"])
+                else:
+                    baslangic_konumu = baslangic_adaylari[0]
+                    varis_konumu = varis_adaylari[0]
+                    rota = _yol_rotasi_al(
+                        float(baslangic_konumu["latitude"]),
+                        float(baslangic_konumu["longitude"]),
+                        float(varis_konumu["latitude"]),
+                        float(varis_konumu["longitude"]),
+                    )
+                    rota_noktalari = _rota_ornek_noktalari(rota["coordinates"])
+                    cikis_yerel_iso = datetime.combine(
+                        rota_cikis_tarihi, rota_cikis_saati
+                    ).isoformat(timespec="minutes")
+                    rota_tahminleri = _rota_hava_verilerini_al(
+                        rota_noktalari,
+                        rota["duration_seconds"],
+                        cikis_yerel_iso,
+                        rota_hemen_cik,
+                    )
+                    st.session_state.rota_sonucu = {
+                        "start": baslangic_konumu["etiket"],
+                        "destination": varis_konumu["etiket"],
+                        "distance_km": rota["distance_km"],
+                        "duration_seconds": rota["duration_seconds"],
+                        "forecasts": rota_tahminleri,
+                        "departure": cikis_yerel_iso,
+                        "depart_now": rota_hemen_cik,
+                    }
+        except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
+            logger.warning("Route forecast request failed: %s", exc)
+            st.session_state.rota_sonucu = None
+            st.error(ui["route_error"])
+
 # --- SESLİ ARAMA OLAY İŞLEME (Canlı Web Speech + Yedek Ses Kaydı) ---
 ses_olayi = st.session_state.get("atmos_voice_call_widget")
 if ses_olayi and ses_olayi.get("id") != st.session_state.son_ses_olayi_id:
@@ -3119,7 +3628,8 @@ if ses_olayi and ses_olayi.get("id") != st.session_state.son_ses_olayi_id:
                 secili_dil,
                 dp,
                 ui,
-                aktif_bcp47=ses_olayi.get("lang") or st.session_state.aktif_ses_dili
+                aktif_bcp47=ses_olayi.get("lang") or st.session_state.aktif_ses_dili,
+                birim_sistemi=st.session_state.birim_sistemi,
             )
         if sonuc.get("new_data") and sonuc.get("new_location"):
             st.session_state.son_veri = sonuc["new_data"]
@@ -3193,7 +3703,8 @@ if yedek_kayit is not None and hasattr(yedek_kayit, "getvalue"):
                         secili_dil,
                         dp,
                         ui,
-                        aktif_bcp47=st.session_state.aktif_ses_dili
+                        aktif_bcp47=st.session_state.aktif_ses_dili,
+                        birim_sistemi=st.session_state.birim_sistemi,
                     )
                     if sonuc.get("new_data") and sonuc.get("new_location"):
                         st.session_state.son_veri = sonuc["new_data"]
@@ -3240,6 +3751,9 @@ if yedek_kayit is not None and hasattr(yedek_kayit, "getvalue"):
 v = st.session_state.son_veri
 aktif_tema = v["tema"] if v else "sun"
 is_day = bool(v.get("is_day", True)) if v else True
+birim_sistemi = st.session_state.birim_sistemi
+sicaklik_birim = "°F" if birim_sistemi == "imperial" else "°C"
+ruzgar_birim = "mph" if birim_sistemi == "imperial" else "km/h"
 _editorial_atmosfer_uygula(aktif_tema, rtl=(secili_dil in RTL_DILLER), is_day=is_day)
 
 if hata_mesaji:
@@ -3251,7 +3765,7 @@ if harita_adi_bulunamadi:
 sehir_selam = str(v["tam_ad"]).split(",")[0].strip() if v else st.session_state.son_sorgu
 secili_ses_kodu = _ses_dili_kodu(secili_dil)
 selam_metni = _sesli_selam_olustur(sehir_selam, secili_dil, dp)
-ozet_metni = _hava_ozet_sesli(v, dp, ui, secili_dil) if v else selam_metni
+ozet_metni = _hava_ozet_sesli(v, dp, ui, secili_dil, birim_sistemi) if v else selam_metni
 _ses_temalari = {
     "sun": {"card": "rgba(255, 255, 255, 0.70)", "card_strong": "rgba(255, 255, 255, 0.88)", "ink": "#291d12", "muted": "rgba(41, 29, 18, 0.72)", "line": "rgba(41, 29, 18, 0.14)", "pri": "#291d12", "pri_ink": "#ffffff", "dark": False},
     "cloud": {"card": "rgba(255, 255, 255, 0.72)", "card_strong": "rgba(255, 255, 255, 0.88)", "ink": "#0f172a", "muted": "rgba(15, 23, 42, 0.74)", "line": "rgba(15, 23, 42, 0.14)", "pri": "#0f172a", "pri_ink": "#ffffff", "dark": False},
@@ -3302,11 +3816,81 @@ if st.session_state.ses_yedek_ac:
         st.caption(ui["voice_fallback_help"])
         st.audio_input(ui["voice_fallback_title"], label_visibility="collapsed", key="ses_yedek_kayit")
 
+if st.session_state.rota_sonucu:
+    rota_sonucu = st.session_state.rota_sonucu
+    st.markdown(f"### {ui['route_weather']}: {rota_sonucu['start']} → {rota_sonucu['destination']}")
+    mesafe = rota_sonucu["distance_km"]
+    mesafe_birim = "mi" if birim_sistemi == "imperial" else "km"
+    if birim_sistemi == "imperial":
+        mesafe *= 0.621371
+    toplam_dakika = int(round(rota_sonucu["duration_seconds"] / 60))
+    sure_metni = f"{toplam_dakika // 60} h {toplam_dakika % 60} min"
+    cikis_metni = (
+        ui["route_depart_now"]
+        if rota_sonucu["depart_now"]
+        else rota_sonucu["departure"].replace("T", " ")
+    )
+    rota_m1, rota_m2, rota_m3 = st.columns(3)
+    rota_m1.metric(ui["route_distance"], f"{mesafe:.1f} {mesafe_birim}")
+    rota_m2.metric(ui["route_duration"], sure_metni)
+    rota_m3.metric(ui["route_departure"], cikis_metni)
+
+    rota_nokta_adlari = (
+        rota_sonucu["start"],
+        ui["route_point_one"],
+        ui["route_point_two"],
+        rota_sonucu["destination"],
+    )
+    rota_satirlari = []
+    rota_harita_noktalari = []
+    for ad, tahmin in zip(rota_nokta_adlari, rota_sonucu["forecasts"]):
+        sicaklik_degeri = tahmin["temperature_c"]
+        ruzgar_degeri = tahmin["wind_speed_kmh"]
+        sicaklik_metni = (
+            "—" if sicaklik_degeri is None
+            else f"{_sicaklik_birim(sicaklik_degeri, birim_sistemi)}{sicaklik_birim}"
+        )
+        ruzgar_metni = (
+            "—" if ruzgar_degeri is None
+            else f"{_ruzgar_birim(ruzgar_degeri, birim_sistemi)} {ruzgar_birim}"
+        )
+        yagis_degeri = tahmin["precipitation_probability"]
+        yagis_metni = "—" if yagis_degeri is None else f"{yagis_degeri}%"
+        kod = tahmin["weather_code"]
+        durum = "—"
+        if kod is not None and sicaklik_degeri is not None:
+            rota_tema = _wmo_to_tema(kod, 0, 0, sicaklik_degeri, 0)
+            durum = _tema_etiket_dil(rota_tema, dp)
+        rota_satirlari.append({
+            ui["route_point"]: ad,
+            ui["route_eta"]: tahmin["eta"],
+            ui["condition"]: durum,
+            f"{ui['temperature']} ({sicaklik_birim})": sicaklik_metni,
+            f"{ui['wind']} ({ruzgar_birim})": ruzgar_metni,
+            ui["precipitation_chance"]: yagis_metni,
+        })
+        rota_harita_noktalari.append({
+            "latitude": tahmin["latitude"],
+            "longitude": tahmin["longitude"],
+        })
+
+    rota_tablo, rota_harita = st.columns([1.5, 1])
+    with rota_tablo:
+        st.dataframe(pd.DataFrame(rota_satirlari), hide_index=True, use_container_width=True)
+    with rota_harita:
+        st.map(pd.DataFrame(rota_harita_noktalari), zoom=5, height=260)
+
 # --- ANA EKRAN YERLEŞİMİ ---
 if v:
     ikon_temasi = _gunduz_gece_temasi(aktif_tema, is_day)
     durum_etiket = dp["durum"].get(ikon_temasi, "Açık")
     tarih_metni = f"{datetime.now().strftime('%d.%m.%Y')} • {dp['yerel_saat_etiket']}: {v['yerel_saat']} • {dp['canli_telemetri']}"
+    sicaklik_goster = _sicaklik_birim(v["sicaklik"], birim_sistemi)
+    hissedilen_goster = _sicaklik_birim(v["hissedilen"], birim_sistemi)
+    ruzgar_goster = _ruzgar_birim(v["ruzgar"], birim_sistemi)
+    pm25_goster = "—" if v["pm25"] is None else f"{float(v['pm25']):.1f}"
+    uv_risk_anahtari = _uv_risk_anahtari(v.get("uv"))
+    uv_goster = "—" if v.get("uv") is None else f"{float(v['uv']):.1f}"
 
     hero_sol, hero_sag = st.columns([1.15, 1])
 
@@ -3314,9 +3898,9 @@ if v:
         st.markdown(f"""
         <div class="ed-city">{v['tam_ad']}</div>
         <div class="ed-date">{tarih_metni}</div>
-        <div class="ed-temp">{v['sicaklik']}<span class="deg">°</span></div>
+        <div class="ed-temp">{sicaklik_goster}<span class="deg">{sicaklik_birim}</span></div>
         <div class="ed-cond">{_tema_ikon_svg(ikon_temasi, 34)} <span>{durum_etiket}</span></div>
-        <div class="ed-hilo">{dp['en_yuksek_dusuk'].format(hi=v['hi'], lo=v['lo'], basinc=v['basinc'])}</div>
+        <div class="ed-hilo">{dp['en_yuksek_dusuk'].format(hi=_sicaklik_birim(v['hi'], birim_sistemi), lo=_sicaklik_birim(v['lo'], birim_sistemi), basinc=v['basinc'])} {sicaklik_birim}</div>
         """, unsafe_allow_html=True)
         konum = st.session_state.aktif_konum_bilgi
         konum_anahtari = _konum_anahtari(konum)
@@ -3341,13 +3925,39 @@ if v:
     with hero_sag:
         m1, m2 = st.columns(2)
         with m1:
-            st.markdown(f'<div class="ed-metric"><div class="k">{dp["hissedilen"]}</div><div class="v">{v["hissedilen"]}°</div></div>', unsafe_allow_html=True)
-            st.markdown(f'<div class="ed-metric"><div class="k">{dp["ruzgar"]} ({v["ruzgar_yon"]})</div><div class="v">{v["ruzgar"]} km/h</div></div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="ed-metric"><div class="k">{dp["hissedilen"]}</div><div class="v">{hissedilen_goster}{sicaklik_birim}</div></div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="ed-metric"><div class="k">{dp["ruzgar"]} ({v["ruzgar_yon"]})</div><div class="v">{ruzgar_goster} {ruzgar_birim}</div></div>', unsafe_allow_html=True)
         with m2:
             st.markdown(f'<div class="ed-metric"><div class="k">{dp["nem"]}</div><div class="v">%{v["nem"]}</div></div>', unsafe_allow_html=True)
-            st.markdown(f'<div class="ed-metric"><div class="k">{dp["hava_kalitesi"]}</div><div class="v">{v["pm25"]} <span style="font-size:13px;opacity:0.75;">µg/m³</span></div></div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="ed-metric"><div class="k">{dp["hava_kalitesi"]}</div><div class="v">{pm25_goster} <span style="font-size:13px;opacity:0.75;">µg/m³</span></div></div>', unsafe_allow_html=True)
 
-    st.caption(f"{ui['source']}: {v['veri_kaynagi']} · {ui['updated']}: {v['guncelleme_zamani']}")
+    veri_yasi_dakika = max(0, int((time.time() - v["veri_zamani_epoch"]) // 60))
+    st.caption(
+        f"{ui['source']}: {v['veri_kaynagi']} · {ui['updated']}: {v['guncelleme_zamani']} · "
+        f"{ui['data_age'].format(minutes=veri_yasi_dakika)} · {ui['forecast_note']}"
+    )
+    if v["yedek_kaynak_kullanildi"]:
+        st.info(ui["forecast_fallback"])
+    if v["hava_kalite_durumu"] != "available":
+        st.warning(ui["air_unavailable"])
+    else:
+        if not v["pm25_available"]:
+            st.caption(ui["pm25_unavailable"])
+        if not v["uv_available"]:
+            st.caption(ui["uv_unavailable"])
+        uv_col, air_note_col = st.columns(2)
+        with uv_col:
+            uv_label = ui.get(uv_risk_anahtari, "") if uv_risk_anahtari else ""
+            uv_message = f"{ui['uv_index']}: {uv_goster}"
+            if uv_label:
+                uv_message += f" · {uv_label}"
+            st.info(uv_message)
+        if not v["ecmwf_crosscheck_available"] or (
+            v["met_crosscheck_applicable"] and not v["met_crosscheck_available"]
+        ):
+            with air_note_col:
+                st.caption(ui["crosscheck_unavailable"])
+    st.caption(f"{ui['pm25_explanation']} {ui['uv_explanation']}")
     uyarilar = _saatlik_uyarilar(v["saatlik"], aktif_tema)
     if uyarilar["rain"] or uyarilar["rain_now"]:
         rain_labels = ([ui["now"]] if uyarilar["rain_now"] else []) + uyarilar["rain"]
@@ -3372,10 +3982,10 @@ if v:
         if best_window:
             saat_araligi = f"{best_window['baslangic']}–{best_window['bitis']}"
             advice_template = ui["outdoor_advice"] if best_window["uygun"] else ui["caution_advice"]
-            advice_text = advice_template.format(
+            advice_text = advice_template.replace("km/h", ruzgar_birim).format(
                 hours=saat_araligi,
                 rain=best_window["yagis"],
-                wind=best_window["ruzgar"]
+                wind=_ruzgar_birim(best_window["ruzgar"], birim_sistemi)
             )
             extra_tips = []
             if best_window["yagis"] >= 40:
@@ -3419,11 +4029,11 @@ if v:
                         <div class="ed-report-temps">
                             <div class="ed-report-temp-card">
                                 <span class="ed-report-temp-label">&#8595; {escape(ui['minimum'])}</span>
-                                <strong class="ed-report-temp-value low">{escape(str(yarin['min']))}°C</strong>
+                                <strong class="ed-report-temp-value low">{escape(str(_sicaklik_birim(yarin['min'], birim_sistemi)))}{sicaklik_birim}</strong>
                             </div>
                             <div class="ed-report-temp-card">
                                 <span class="ed-report-temp-label">&#8593; {escape(ui['maximum'])}</span>
-                                <strong class="ed-report-temp-value high">{escape(str(yarin['max']))}°C</strong>
+                                <strong class="ed-report-temp-value high">{escape(str(_sicaklik_birim(yarin['max'], birim_sistemi)))}{sicaklik_birim}</strong>
                             </div>
                         </div>
                     </div>
@@ -3435,7 +4045,7 @@ if v:
                     </div>
                     <div class="ed-report-metric">
                         <span>{escape(dp['kolon_ruzgar'])}</span>
-                        <strong>{escape(str(yarin['ruzgar']))} km/h</strong>
+                        <strong>{escape(str(_ruzgar_birim(yarin['ruzgar'], birim_sistemi)))} {ruzgar_birim}</strong>
                     </div>
                 </div>
                 <div class="ed-report-recommendation{advice_class}">
@@ -3453,7 +4063,7 @@ if v:
 
     # --- SAATLİK ŞERİT ---
     saat_kartlari = "".join([
-        f'<div class="ed-hr"><div class="h">{s["saat"]}</div>{_tema_ikon_svg(s["tema"], 26)}<div class="t">{s["sicaklik"]}°</div></div>'
+        f'<div class="ed-hr"><div class="h">{s["saat"]}</div>{_tema_ikon_svg(s["tema"], 26)}<div class="t">{_sicaklik_birim(s["sicaklik"], birim_sistemi)}{sicaklik_birim}</div></div>'
         for s in v["saatlik"]
     ])
     st.markdown(f"""
@@ -3470,10 +4080,10 @@ if v:
             f'<div class="ed-d7-row">'
             f'<div><div class="ed-d7-day">{g["gun"]}</div><div class="ed-d7-date">{g["tarih"]}</div></div>'
             f'<div class="ed-d7-cond">{_tema_ikon_svg(g["tema"], 20)}<span>{g["durum"]}</span></div>'
-            f'<span class="ed-lo-val">{g["min"]}°</span>'
-            f'<span class="ed-hi-val">{g["max"]}°</span>'
+            f'<span class="ed-lo-val">{_sicaklik_birim(g["min"], birim_sistemi)}{sicaklik_birim}</span>'
+            f'<span class="ed-hi-val">{_sicaklik_birim(g["max"], birim_sistemi)}{sicaklik_birim}</span>'
             f'<span>%{g["yagis"]}</span>'
-            f'<span>{g["ruzgar"]} km/h</span>'
+            f'<span>{_ruzgar_birim(g["ruzgar"], birim_sistemi)} {ruzgar_birim}</span>'
             f'</div>'
             for g in v["gunluk"]
         ])
@@ -3483,10 +4093,10 @@ if v:
             <div class="ed-d7-header">
                 <span>{dp["kolon_gun"]}</span>
                 <span>{dp["kolon_durum"]}</span>
-                <span>{dp["kolon_min"]}</span>
-                <span>{dp["kolon_maks"]}</span>
+                <span>{dp["kolon_min"]} {sicaklik_birim}</span>
+                <span>{dp["kolon_maks"]} {sicaklik_birim}</span>
                 <span>{dp["kolon_yagis"]}</span>
-                <span>{dp["kolon_ruzgar"]}</span>
+                <span>{dp["kolon_ruzgar"]} ({ruzgar_birim})</span>
             </div>
             {gun_satirlari}
         </div>
@@ -3497,10 +4107,10 @@ if v:
             f'<div class="ed-val-row">'
             f'<span>{s["saat"]}</span>'
             f'{_tema_ikon_svg(s["tema"], 20)}'
-            f'<span class="ed-val-bold">{s["sicaklik"]}°</span>'
-            f'<span>{s["hissedilen"]}°</span>'
+            f'<span class="ed-val-bold">{_sicaklik_birim(s["sicaklik"], birim_sistemi)}{sicaklik_birim}</span>'
+            f'<span>{_sicaklik_birim(s["hissedilen"], birim_sistemi)}{sicaklik_birim}</span>'
             f'<span>%{s["yagis"]}</span>'
-            f'<span>{s["ruzgar"]} km/h</span>'
+            f'<span>{_ruzgar_birim(s["ruzgar"], birim_sistemi)} {ruzgar_birim}</span>'
             f'</div>'
             for s in v["saatlik"][:7]
         ])
@@ -3510,10 +4120,10 @@ if v:
             <div class="ed-val-header">
                 <span>{dp["kolon_saat"]}</span>
                 <span>{dp["kolon_hava"]}</span>
-                <span>{dp["kolon_sic"]}</span>
-                <span>{dp["kolon_his"]}</span>
+                <span>{dp["kolon_sic"]} {sicaklik_birim}</span>
+                <span>{dp["kolon_his"]} {sicaklik_birim}</span>
                 <span>{dp["kolon_yagis"]}</span>
-                <span>{dp["kolon_ruzgar"]}</span>
+                <span>{dp["kolon_ruzgar"]} ({ruzgar_birim})</span>
             </div>
             {deger_satirlari}
         </div>
@@ -3525,7 +4135,12 @@ if v:
         st.markdown(f'<div class="ed-panel"><div class="ed-panel-title">{dp["brifing_baslik"]} • {st.session_state.aktif_model}</div>', unsafe_allow_html=True)
         ai_alani = st.empty()
         if not st.session_state.son_analiz:
-            st.session_state.son_analiz = _yapay_zeka_sinoptik_brifing(v["metin_rapor"], v["tam_ad"], ai_alani, dp)
+            st.session_state.son_analiz = _yapay_zeka_sinoptik_brifing(
+                _metin_rapor_birimlendir(v["metin_rapor"], birim_sistemi),
+                v["tam_ad"],
+                ai_alani,
+                dp,
+            )
         else:
             ai_alani.markdown(st.session_state.son_analiz)
         st.markdown('</div>', unsafe_allow_html=True)
@@ -3541,13 +4156,13 @@ if v:
     tab_saatlik, tab_haftalik = st.tabs([dp["sekme_18s"], dp["sekme_7g"]])
     with tab_saatlik:
         st.plotly_chart(
-            _saatlik_analiz_grafigi(v["saatlik"], aktif_tema, dp, is_day),
+            _saatlik_analiz_grafigi(v["saatlik"], aktif_tema, dp, is_day, birim_sistemi),
             use_container_width=True,
             config={"displayModeBar": False},
         )
     with tab_haftalik:
         st.plotly_chart(
-            _haftalik_analiz_grafigi(v["gunluk"], aktif_tema, dp, is_day),
+            _haftalik_analiz_grafigi(v["gunluk"], aktif_tema, dp, is_day, birim_sistemi),
             use_container_width=True,
             config={"displayModeBar": False},
         )
@@ -3582,13 +4197,26 @@ if v:
             karsilastirma_df = pd.DataFrame(
                 _karsilastirma_verisi(tuple(secili_karsilastirma))
             )
+            for alan in ("temperature", "minimum", "maximum"):
+                if alan in karsilastirma_df:
+                    sayilar = pd.to_numeric(karsilastirma_df[alan], errors="coerce")
+                    karsilastirma_df[alan] = sayilar.map(
+                        lambda value: _sicaklik_birim(value, birim_sistemi)
+                        if pd.notna(value) else value
+                    )
+            if "wind" in karsilastirma_df:
+                ruzgar_degerleri = pd.to_numeric(karsilastirma_df["wind"], errors="coerce")
+                karsilastirma_df["wind"] = ruzgar_degerleri.map(
+                    lambda value: _ruzgar_birim(value, birim_sistemi)
+                    if pd.notna(value) else value
+                )
             karsilastirma_df = karsilastirma_df.rename(columns={
                 "location": ui["location"],
-                "temperature": f"{ui['temperature']} (°C)",
-                "minimum": ui["minimum"],
-                "maximum": ui["maximum"],
+                "temperature": f"{ui['temperature']} ({sicaklik_birim})",
+                "minimum": f"{ui['minimum']} ({sicaklik_birim})",
+                "maximum": f"{ui['maximum']} ({sicaklik_birim})",
                 "humidity": f"{ui['humidity']} (%)",
-                "wind": f"{ui['wind']} (km/h)",
+                "wind": f"{ui['wind']} ({ruzgar_birim})",
                 "precipitation": ui["precipitation"],
                 "weather_code": ui["weather_code"],
                 "error": ui["error"],
