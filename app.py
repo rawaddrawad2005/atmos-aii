@@ -518,6 +518,7 @@ OZELLIK_METINLERI = {
         "map_layer_satellite": "Uydu",
         "map_layer_dark": "Koyu",
         "map_layer_street": "Sokak",
+        "fallback_tag": "yedek",
     },
     "English": {
         "source": "Data source",
@@ -649,6 +650,7 @@ OZELLIK_METINLERI = {
         "map_layer_satellite": "Satellite",
         "map_layer_dark": "Dark",
         "map_layer_street": "Street",
+        "fallback_tag": "fallback",
     },
     "العربية": {
         "source": "مصدر البيانات",
@@ -780,6 +782,7 @@ OZELLIK_METINLERI = {
         "map_layer_satellite": "قمر صناعي",
         "map_layer_dark": "داكن",
         "map_layer_street": "خريطة",
+        "fallback_tag": "بديل",
     },
     "Italiano": {
         "source": "Fonte dei dati",
@@ -868,6 +871,7 @@ OZELLIK_METINLERI = {
         "map_layer_satellite": "Satellite",
         "map_layer_dark": "Scura",
         "map_layer_street": "Strade",
+        "fallback_tag": "riserva",
     },
 }
 
@@ -1555,9 +1559,14 @@ def _rota_hava_verilerini_al(
         raise ValueError("Both Open-Meteo and MET Norway route forecasts failed.") from met_norway_error
 
 
-def _derece_to_yon(derece: float) -> str:
-    yonler = ["K", "KD", "D", "GD", "G", "GB", "B", "KB"]
-    return f"{derece}° {yonler[round(derece / 45) % 8]}"
+def _derece_to_yon(derece: float, dil_adi: str = "Türkçe") -> str:
+    if dil_adi == "Türkçe":
+        yonler = ["K", "KD", "D", "GD", "G", "GB", "B", "KB"]
+    elif dil_adi == "العربية":
+        yonler = ["شمال", "ش.شرق", "شرق", "ج.شرق", "جنوب", "ج.غرب", "غرب", "ش.غرب"]
+    else:
+        yonler = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+    return f"{round(float(derece))}° {yonler[round(float(derece) / 45) % 8]}"
 
 def _wmo_to_tema(code: int, bulut: float = 0, yagis: float = 0, sicaklik: float = None, kar_yagisi: float = 0) -> str:
     try:
@@ -2028,7 +2037,10 @@ def _paralel_veri_cek_koordinat(
             )
             st.stop()
 
-    hava_kaynagi = "MET Norway (yedek)" if yedek_kaynak_kullanildi else "Open-Meteo forecast"
+    fallback_etiketi = (
+        OZELLIK_METINLERI.get(dil_adi, OZELLIK_METINLERI["English"]).get("fallback_tag", "fallback")
+    )
+    hava_kaynagi = f"MET Norway ({fallback_etiketi})" if yedek_kaynak_kullanildi else "Open-Meteo forecast"
     cur = veri["current"]
     saatlik = veri["hourly"]
     gunluk = veri["daily"]
@@ -2209,7 +2221,7 @@ def _paralel_veri_cek_koordinat(
     metin_rapor = (
         f"LOCATION: {tam_ad} (Local Time: {cur['time'].split('T')[1]}, Elevation: {rakim}m)\n"
         f"CURRENT: Temp {sic_r}°C, Feels Like {his_r}°C, Humidity {cur['relative_humidity_2m']}%, "
-        f"Pressure {basinc_r} hPa, Wind {ruz_r} km/h ({_derece_to_yon(cur['wind_direction_10m'])}), "
+        f"Pressure {basinc_r} hPa, Wind {ruz_r} km/h ({_derece_to_yon(cur['wind_direction_10m'], dil_adi)}), "
         f"PM2.5: {pm25_rapor} µg/m³, UV index: {uv_rapor}\n"
         + (f"EXTRA: {', '.join(ek_detaylar)}\n" if ek_detaylar else "")
         + (f"SUN: Sunrise {gun_dogumu}, Sunset {gun_batimi}\n" if gun_dogumu and gun_batimi else "")
@@ -2236,7 +2248,7 @@ def _paralel_veri_cek_koordinat(
         "nem": round(float(cur["relative_humidity_2m"])),
         "ruzgar": ruz_r,
         "ruzgar_hamlesi": ruzgar_hamlesi,
-        "ruzgar_yon": _derece_to_yon(cur["wind_direction_10m"]),
+        "ruzgar_yon": _derece_to_yon(cur["wind_direction_10m"], dil_adi),
         "basinc": basinc_r,
         "gorunurluk_km": gorunurluk_km,
         "bulutluluk": bulutluluk,
@@ -2455,6 +2467,7 @@ def _editorial_atmosfer_uygula(tema: str, rtl: bool = False, is_day: bool = True
     rec_caution_border = "rgba(251, 191, 36, 0.42)" if p["dark"] else "#fed7aa"
     rec_caution_time = "#fcd34d" if p["dark"] else "#9a3412"
     dir_val = "rtl" if rtl else "ltr"
+    align_start = "right" if rtl else "left"
 
     bulut_divleri = (
         '<div class="real-cloud rc-1"></div>'
@@ -2499,6 +2512,35 @@ html, body, [class*="css"] {{ font-family: 'Open Sans', system-ui, sans-serif; d
 html, body, .stApp, [data-testid="stAppViewContainer"], section.main, .block-container {{
     max-width: 100vw !important;
     overflow-x: hidden !important;
+    direction: {dir_val} !important;
+}}
+[data-testid="stElementContainer"],
+[data-testid="stMarkdown"],
+[data-testid="stMarkdownContainer"],
+[data-testid="stCaptionContainer"],
+[data-testid="stMarkdownContainer"] h1,
+[data-testid="stMarkdownContainer"] h2,
+[data-testid="stMarkdownContainer"] h3,
+[data-testid="stMarkdownContainer"] h4,
+[data-testid="stMarkdownContainer"] p,
+[data-testid="stMarkdownContainer"] li,
+[data-testid="stMarkdownContainer"] ul,
+[data-testid="stMarkdownContainer"] ol {{
+    direction: {dir_val} !important;
+    text-align: {align_start} !important;
+}}
+.ed-num {{
+    direction: ltr !important;
+    unicode-bidi: isolate !important;
+    display: inline-block;
+}}
+.ed-brand {{
+    font: 800 22px 'Montserrat', sans-serif;
+    padding-top: 8px;
+    letter-spacing: -0.02em;
+    text-align: {align_start};
+    width: 100%;
+    color: {p['ink']};
 }}
 
 .stApp,
@@ -2681,12 +2723,12 @@ h1, h2, h3, h4, h5, p, li, label, span {{
 @keyframes edFlareDrift {{ 0% {{ transform: translate(0, 0) scale(0.95); opacity: 0.55; }} 100% {{ transform: translate(-25px, 18px) scale(1.08); opacity: 0.85; }} }}
 
 /* HERO & TİPOGRAFİ */
-.ed-city {{ font: 700 22px 'Montserrat', sans-serif; letter-spacing: -0.01em; color: {p['ink']}; }}
-.ed-date {{ color: {p['muted']}; font-size: 14px; margin-top: 2px; }}
-.ed-temp {{ font: 800 132px/0.92 'Montserrat', sans-serif; letter-spacing: -0.05em; margin: 14px 0 10px; color: {p['ink']}; }}
-.ed-temp .deg {{ font-size: 0.42em; vertical-align: top; margin-left: 4px; }}
-.ed-cond {{ display: flex; align-items: center; gap: 10px; font: 600 21px 'Montserrat', sans-serif; color: {p['ink']}; }}
-.ed-hilo {{ color: {p['muted']}; font-size: 15px; margin-top: 6px; }}
+.ed-city {{ font: 700 22px 'Montserrat', sans-serif; letter-spacing: -0.01em; color: {p['ink']}; text-align: {align_start}; }}
+.ed-date {{ color: {p['muted']}; font-size: 14px; margin-top: 2px; text-align: {align_start}; }}
+.ed-temp {{ font: 800 132px/0.92 'Montserrat', sans-serif; letter-spacing: -0.05em; margin: 14px 0 10px; color: {p['ink']}; text-align: {align_start}; }}
+.ed-temp .deg {{ font-size: 0.42em; vertical-align: top; margin-inline-start: 4px; }}
+.ed-cond {{ display: flex; align-items: center; gap: 10px; font: 600 21px 'Montserrat', sans-serif; color: {p['ink']}; text-align: {align_start}; }}
+.ed-hilo {{ color: {p['muted']}; font-size: 15px; margin-top: 6px; text-align: {align_start}; }}
 
 /* CAM KARTLAR */
 .ed-metric {{
@@ -2698,10 +2740,11 @@ h1, h2, h3, h4, h5, p, li, label, span {{
     margin-bottom: 12px;
     min-height: 92px;
     box-sizing: border-box;
+    text-align: {align_start};
 }}
-.ed-metric .k {{ font: 600 10.5px 'Montserrat', sans-serif; color: {p['muted']}; text-transform: uppercase; letter-spacing: 0.08em; }}
-.ed-metric .v {{ font: 700 24px 'Montserrat', sans-serif; margin-top: 6px; letter-spacing: -0.02em; color: {p['ink']}; white-space: nowrap; }}
-.ed-metric .sub {{ font: 600 11.5px 'Open Sans', sans-serif; color: {p['muted']}; margin-top: 3px; }}
+.ed-metric .k {{ font: 600 10.5px 'Montserrat', sans-serif; color: {p['muted']}; text-transform: uppercase; letter-spacing: 0.08em; text-align: {align_start}; }}
+.ed-metric .v {{ font: 700 24px 'Montserrat', sans-serif; margin-top: 6px; letter-spacing: -0.02em; color: {p['ink']}; white-space: nowrap; text-align: {align_start}; }}
+.ed-metric .sub {{ font: 600 11.5px 'Open Sans', sans-serif; color: {p['muted']}; margin-top: 3px; text-align: {align_start}; }}
 
 .ed-panel {{
     background: {p['card']};
@@ -2713,6 +2756,7 @@ h1, h2, h3, h4, h5, p, li, label, span {{
     max-width: 100%;
     box-sizing: border-box;
     overflow-x: auto;
+    text-align: {align_start};
 }}
 .ed-footer {{
     margin-top: 28px;
@@ -2721,7 +2765,7 @@ h1, h2, h3, h4, h5, p, li, label, span {{
     color: {p['muted']};
     font-size: 12px;
     line-height: 1.6;
-    text-align: center;
+    text-align: center !important;
 }}
 .ed-panel-title {{
     font: 700 12px 'Montserrat', sans-serif;
@@ -2729,6 +2773,8 @@ h1, h2, h3, h4, h5, p, li, label, span {{
     letter-spacing: 0.12em;
     color: {p['muted']};
     margin-bottom: 14px;
+    text-align: {align_start} !important;
+    width: 100%;
 }}
 .ed-tomorrow-report {{
     position: relative;
@@ -2740,6 +2786,7 @@ h1, h2, h3, h4, h5, p, li, label, span {{
     padding: 20px 24px;
     margin: 16px 0 20px;
     box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
+    text-align: {align_start};
 }}
 .ed-report-head {{
     display: flex;
@@ -2754,11 +2801,13 @@ h1, h2, h3, h4, h5, p, li, label, span {{
     font: 700 11px 'Montserrat', sans-serif;
     letter-spacing: 0.1em;
     text-transform: uppercase;
+    text-align: {align_start};
 }}
 .ed-report-location {{
     color: {p['ink']};
     font: 700 20px 'Montserrat', sans-serif;
     margin-top: 5px;
+    text-align: {align_start};
 }}
 .ed-report-date {{
     display: flex;
@@ -2789,7 +2838,7 @@ h1, h2, h3, h4, h5, p, li, label, span {{
     font: 700 17px 'Montserrat', sans-serif;
 }}
 .ed-report-temperature {{
-    text-align: left;
+    text-align: {align_start};
 }}
 .ed-report-label {{
     display: block;
@@ -2860,6 +2909,7 @@ h1, h2, h3, h4, h5, p, li, label, span {{
     border-radius: 15px;
     margin-top: 12px;
     padding: 14px 16px;
+    text-align: {align_start};
 }}
 .ed-report-recommendation.caution {{
     background: {rec_caution_bg};
@@ -2870,11 +2920,13 @@ h1, h2, h3, h4, h5, p, li, label, span {{
     font: 700 10px 'Montserrat', sans-serif;
     letter-spacing: 0.09em;
     text-transform: uppercase;
+    text-align: {align_start};
 }}
 .ed-report-recommendation-time {{
     color: {rec_time};
     font: 800 20px 'Montserrat', sans-serif;
     margin-top: 4px;
+    text-align: {align_start};
 }}
 .ed-report-recommendation.caution .ed-report-recommendation-time {{
     color: {rec_caution_time};
@@ -2884,17 +2936,19 @@ h1, h2, h3, h4, h5, p, li, label, span {{
     font-size: 13px;
     line-height: 1.55;
     margin-top: 6px;
+    text-align: {align_start};
 }}
 .ed-report-footnote {{
     color: {p['muted']};
     font-size: 11px;
     margin-top: 12px;
+    text-align: {align_start};
 }}
 @media (max-width: 640px) {{
     .ed-tomorrow-report {{ padding: 16px; }}
     .ed-report-location {{ font-size: 17px; }}
     .ed-report-main {{ align-items: flex-start; flex-direction: column; }}
-    .ed-report-temperature {{ text-align: left; width: 100%; }}
+    .ed-report-temperature {{ text-align: {align_start}; width: 100%; }}
     .ed-report-temps {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
     .ed-report-temp-card {{ min-width: 0; }}
     .ed-report-metrics {{ grid-template-columns: 1fr; width: 100%; }}
@@ -2988,14 +3042,16 @@ h1, h2, h3, h4, h5, p, li, label, span {{
     .ed-hr {{ min-width: 66px; padding: 10px 6px; }}
 
     .ed-d7-header, .ed-d7-row {{
-        grid-template-columns: 50px minmax(64px, 1fr) 36px 36px 32px 48px;
-        font-size: 11.5px;
-        gap: 3px;
+        min-width: 360px;
+        grid-template-columns: 54px minmax(72px, 1fr) 46px 46px 42px 62px;
+        font-size: 11px;
+        gap: 4px;
     }}
     .ed-val-header, .ed-val-row {{
-        grid-template-columns: 40px 24px 38px 38px 34px 50px;
-        font-size: 11.5px;
-        gap: 3px;
+        min-width: 350px;
+        grid-template-columns: 44px 28px 50px 54px 44px 66px;
+        font-size: 11px;
+        gap: 4px;
     }}
     .ed-hi-val, .ed-lo-val, .ed-val-bold {{ font-size: 12px !important; }}
     .real-cloud {{ width: 460px !important; height: 190px !important; }}
@@ -3066,6 +3122,15 @@ h1, h2, h3, h4, h5, p, li, label, span {{
     padding: 0 !important;
     background: transparent !important;
 }}
+div[data-testid="stDateInput"] [data-baseweb="input"],
+div[data-testid="stTimeInput"] [data-baseweb="input"],
+div[data-testid="stDateInput"] [data-baseweb="base-input"],
+div[data-testid="stTimeInput"] [data-baseweb="base-input"] {{
+    background: {p['input_bg']} !important;
+    border: 1px solid {p['line']} !important;
+    border-radius: 14px !important;
+    color: {p['ink']} !important;
+}}
 div[data-testid="stTextInput"] input,
 div[data-testid="stDateInput"] input,
 div[data-testid="stTimeInput"] input {{
@@ -3077,6 +3142,7 @@ div[data-testid="stTimeInput"] input {{
     height: 46px !important;
     padding: 0 16px !important;
     font-size: 15px !important;
+    text-align: {align_start};
 }}
 div[data-testid="stTextInput"] input:disabled,
 div[data-testid="stDateInput"] input:disabled,
@@ -3171,7 +3237,7 @@ button[data-baseweb="tab"] {{
     background: {p['card']} !important;
     border-radius: 12px 12px 0 0 !important;
     padding: 8px 12px !important;
-    margin-right: 4px !important;
+    margin-inline-end: 4px !important;
 }}
 button[data-baseweb="tab"] p {{
     color: {p['ink']} !important;
@@ -3228,8 +3294,8 @@ div[data-testid="stAlert"] [data-testid="stMarkdownContainer"] p {{
     border-color: #93c5fd;
 }}
 table {{ width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 0.92rem; }}
-th {{ background: {p['pri']} !important; color: {p['pri_ink']} !important; padding: 10px 12px !important; text-align: left !important; }}
-td {{ background: {p['card']} !important; color: {p['ink']} !important; padding: 9px 12px !important; border-bottom: 1px solid {p['line']} !important; }}
+th {{ background: {p['pri']} !important; color: {p['pri_ink']} !important; padding: 10px 12px !important; text-align: {align_start} !important; }}
+td {{ background: {p['card']} !important; color: {p['ink']} !important; padding: 9px 12px !important; border-bottom: 1px solid {p['line']} !important; text-align: {align_start} !important; }}
 </style>
 <div class="ed-fx">{fx_html}</div>""", unsafe_allow_html=True)
 
@@ -3531,9 +3597,10 @@ def _yapay_zeka_sinoptik_brifing(ham_veri: str, sehir: str, yer_tutucu, dp: dict
         "Do NOT mention internal model names, API provider failures, or missing secondary cross-checks; "
         "only mention a cross-check difference if two available sources actually disagree.\n"
         f"Write a clear, refined, and fluent synoptic meteorological analysis strictly in {prompt_dil} "
-        f"as a senior atmospheric scientist. Do not use greetings or filler. Present with 3 concise subheadings "
-        f"translated naturally into {prompt_dil} (meaning: Atmospheric Summary & Thermal Comfort, "
-        f"Critical Time Windows & Weekly Trend, Outdoor & Air Quality Guidance)."
+        f"as a senior atmospheric scientist. Do not use greetings or filler. Present with 3 concise markdown subheadings "
+        f"(formatted strictly as '### Heading' on their own lines, translated naturally into {prompt_dil}: "
+        f"Atmospheric Summary & Thermal Comfort, Critical Time Windows & Weekly Trend, Outdoor & Air Quality Guidance). "
+        f"Keep numbers and units natural in {prompt_dil} (for Arabic, write e.g. '15 درجة مئوية' or '15°م' consistently and never mix 'C°15'; proofread spacing carefully around colons and conjunctions)."
     )
     for deneme in range(4):
         model_adi = MODELLER[deneme % len(MODELLER)]
@@ -4255,7 +4322,7 @@ if _metin_arapca_mi(_oto_dil_kaynagi) and st.session_state.son_dil != "العر�
 # --- ÜST HEADER, DİL SEÇİCİ & FORM ARAMA ---
 h_col1, h_col2, h_col3 = st.columns([1.4, 3.4, 1.3])
 with h_col1:
-    st.markdown("<div style='font:800 22px Montserrat,sans-serif; padding-top:8px; letter-spacing:-0.02em;'>Atmos</div>", unsafe_allow_html=True)
+    st.markdown('<div class="ed-brand">Atmos</div>', unsafe_allow_html=True)
 with h_col3:
     secili_dil = st.selectbox(
         "Dil / Language",
@@ -4485,6 +4552,7 @@ if OTOMATIK_YENILEME_SAYACI > st.session_state.son_otomatik_yenileme_sayaci:
     ak = st.session_state.aktif_konum_bilgi
     if ak and not hedef_sorgu and not (arama_olayi and arama_olayi.get("kind") == "typing"):
         with st.spinner(dp["yukleniyor"].format(sehir=ak["etiket"])):
+            st.session_state.son_analiz = ""
             st.session_state.son_veri = _paralel_veri_cek_koordinat(
                 ak["latitude"], ak["longitude"], ak["etiket"], ak["elevation"], secili_dil,
                 ak.get("country_code", ""), ak.get("timezone", "")
@@ -4712,6 +4780,7 @@ with h_col2:
         suggestion_query=arama_oneri_sorgusu,
         suggestions=oneriler,
         theme=aktif_palet,
+        rtl=(secili_dil in RTL_DILLER),
         key="weather_location_search",
     )
 
@@ -4917,14 +4986,23 @@ if v:
     else:
         gorus_val = "—"
     bulut_sub = f"{ui['cloud_cover']}: %{v['bulutluluk']}" if v.get("bulutluluk") is not None else ""
-    hilo_metni = dp["en_yuksek_dusuk"].format(
-        hi=_sicaklik_birim(v["hi"], birim_sistemi),
-        lo=_sicaklik_birim(v["lo"], birim_sistemi),
-        basinc=v["basinc"],
-    ).replace("°", sicaklik_birim)
-    gun_isigi_satir = ""
+    hi_g = _sicaklik_birim(v["hi"], birim_sistemi)
+    lo_g = _sicaklik_birim(v["lo"], birim_sistemi)
+    hilo_html = escape(
+        dp["en_yuksek_dusuk"].format(hi=f"__HI__", lo=f"__LO__", basinc=f"__PR__")
+    )
+    hilo_html = (
+        hilo_html
+        .replace("__HI__°", f'<span class="ed-num">{hi_g}{sicaklik_birim}</span>')
+        .replace("__LO__°", f'<span class="ed-num">{lo_g}{sicaklik_birim}</span>')
+        .replace("__PR__ hPa", f'<span class="ed-num">{v["basinc"]} hPa</span>')
+    )
+    gun_isigi_html = ""
     if v.get("gun_dogumu") and v.get("gun_batimi"):
-        gun_isigi_satir = f" · 🌅 {ui['sunrise']} {v['gun_dogumu']} · 🌇 {ui['sunset']} {v['gun_batimi']}"
+        gun_isigi_html = (
+            f' · 🌅 {escape(ui["sunrise"])} <span class="ed-num">{escape(v["gun_dogumu"])}</span>'
+            f' · 🌇 {escape(ui["sunset"])} <span class="ed-num">{escape(v["gun_batimi"])}</span>'
+        )
 
     hero_sol, hero_sag = st.columns([1.05, 1.15])
 
@@ -4932,9 +5010,9 @@ if v:
         st.markdown(_html_temizle(f"""
         <div class="ed-city">{escape(str(v['tam_ad']))}</div>
         <div class="ed-date">{escape(tarih_metni)}</div>
-        <div class="ed-temp">{sicaklik_goster}<span class="deg">{sicaklik_birim}</span></div>
+        <div class="ed-temp"><span class="ed-num">{sicaklik_goster}<span class="deg">{sicaklik_birim}</span></span></div>
         <div class="ed-cond">{_tema_ikon_svg(ikon_temasi, 34)} <span>{escape(durum_etiket)}</span></div>
-        <div class="ed-hilo">{escape(hilo_metni + gun_isigi_satir)}</div>
+        <div class="ed-hilo">{hilo_html}{gun_isigi_html}</div>
         """), unsafe_allow_html=True)
         konum = st.session_state.aktif_konum_bilgi
         konum_anahtari = _konum_anahtari(konum)
@@ -4960,37 +5038,37 @@ if v:
         m1, m2, m3 = st.columns(3)
         with m1:
             st.markdown(
-                f'<div class="ed-metric"><div class="k">{dp["hissedilen"]}</div><div class="v">{hissedilen_goster}{sicaklik_birim}</div></div>',
+                f'<div class="ed-metric"><div class="k">{escape(dp["hissedilen"])}</div><div class="v"><span class="ed-num">{hissedilen_goster}{sicaklik_birim}</span></div></div>',
                 unsafe_allow_html=True,
             )
             st.markdown(
-                f'<div class="ed-metric"><div class="k">{ui["visibility"]}</div><div class="v">{gorus_val}</div>'
-                + (f'<div class="sub">{escape(bulut_sub)}</div>' if bulut_sub else '')
+                f'<div class="ed-metric"><div class="k">{escape(ui["visibility"])}</div><div class="v"><span class="ed-num">{gorus_val}</span></div>'
+                + (f'<div class="sub">{escape(ui["cloud_cover"])}: <span class="ed-num">{v["bulutluluk"]}%</span></div>' if v.get("bulutluluk") is not None else '')
                 + '</div>',
                 unsafe_allow_html=True,
             )
         with m2:
             st.markdown(
-                f'<div class="ed-metric"><div class="k">{dp["ruzgar"]} ({v["ruzgar_yon"]})</div><div class="v">{ruzgar_goster} <span style="font-size:13px;opacity:0.75;">{ruzgar_birim}</span></div>'
-                + (f'<div class="sub">{escape(hamle_sub)}</div>' if hamle_sub else '')
+                f'<div class="ed-metric"><div class="k">{escape(dp["ruzgar"])} (<span class="ed-num">{escape(v["ruzgar_yon"])}</span>)</div><div class="v"><span class="ed-num">{ruzgar_goster} <span style="font-size:13px;opacity:0.75;">{ruzgar_birim}</span></span></div>'
+                + (f'<div class="sub">{escape(ui["wind_gust"])}: <span class="ed-num">{_ruzgar_birim(v["ruzgar_hamlesi"], birim_sistemi)} {ruzgar_birim}</span></div>' if v.get("ruzgar_hamlesi") is not None else '')
                 + '</div>',
                 unsafe_allow_html=True,
             )
             st.markdown(
-                f'<div class="ed-metric"><div class="k">{dp["hava_kalitesi"]}</div><div class="v">{pm25_goster} <span style="font-size:12px;opacity:0.75;">µg/m³</span></div>'
-                + (f'<div class="sub">{escape(pm10_sub)}</div>' if pm10_sub else '')
+                f'<div class="ed-metric"><div class="k">{escape(dp["hava_kalitesi"])}</div><div class="v"><span class="ed-num">{pm25_goster} <span style="font-size:12px;opacity:0.75;">µg/m³</span></span></div>'
+                + (f'<div class="sub">PM10: <span class="ed-num">{float(v["pm10"]):.1f} µg/m³</span></div>' if v.get("pm10") is not None else '')
                 + '</div>',
                 unsafe_allow_html=True,
             )
         with m3:
             st.markdown(
-                f'<div class="ed-metric"><div class="k">{dp["nem"]}</div><div class="v">%{v["nem"]}</div>'
-                + (f'<div class="sub">{escape(cig_sub)}</div>' if cig_sub else '')
+                f'<div class="ed-metric"><div class="k">{escape(dp["nem"])}</div><div class="v"><span class="ed-num">{v["nem"]}%</span></div>'
+                + (f'<div class="sub">{escape(ui["dew_point"])}: <span class="ed-num">{_sicaklik_birim(v["cig_noktasi"], birim_sistemi)}{sicaklik_birim}</span></div>' if v.get("cig_noktasi") is not None else '')
                 + '</div>',
                 unsafe_allow_html=True,
             )
             st.markdown(
-                f'<div class="ed-metric"><div class="k">{ui["uv_index"]}</div><div class="v">{uv_goster}</div>'
+                f'<div class="ed-metric"><div class="k">{escape(ui["uv_index"])}</div><div class="v"><span class="ed-num">{uv_goster}</span></div>'
                 + (f'<div class="sub">{escape(uv_sub)}</div>' if uv_sub else '')
                 + '</div>',
                 unsafe_allow_html=True,
@@ -5059,7 +5137,7 @@ if v:
                 extra_tips.append(ui["mild_tip"])
             advice_text += "".join(extra_tips)
             advice_class = "" if best_window["uygun"] else " caution"
-            advice_time = f'<div class="ed-report-recommendation-time">{escape(saat_araligi)}</div>'
+            advice_time = f'<div class="ed-report-recommendation-time"><span class="ed-num">{escape(saat_araligi)}</span></div>'
         else:
             advice_text = ui["advice_unavailable"]
             advice_class = " caution"
@@ -5089,11 +5167,11 @@ if v:
                             <div class="ed-report-temps">
                                 <div class="ed-report-temp-card">
                                     <span class="ed-report-temp-label">&#8595; {escape(ui['minimum'])}</span>
-                                    <strong class="ed-report-temp-value low">{escape(str(_sicaklik_birim(rapor_gunu['min'], birim_sistemi)))}{sicaklik_birim}</strong>
+                                    <strong class="ed-report-temp-value low"><span class="ed-num">{escape(str(_sicaklik_birim(rapor_gunu['min'], birim_sistemi)))}{sicaklik_birim}</span></strong>
                                 </div>
                                 <div class="ed-report-temp-card">
                                     <span class="ed-report-temp-label">&#8593; {escape(ui['maximum'])}</span>
-                                    <strong class="ed-report-temp-value high">{escape(str(_sicaklik_birim(rapor_gunu['max'], birim_sistemi)))}{sicaklik_birim}</strong>
+                                    <strong class="ed-report-temp-value high"><span class="ed-num">{escape(str(_sicaklik_birim(rapor_gunu['max'], birim_sistemi)))}{sicaklik_birim}</span></strong>
                                 </div>
                             </div>
                         </div>
@@ -5101,11 +5179,11 @@ if v:
                     <div class="ed-report-metrics">
                         <div class="ed-report-metric">
                             <span>{escape(ui['precipitation_chance'])}</span>
-                            <strong>%{escape(str(rapor_gunu['yagis']))}</strong>
+                            <strong><span class="ed-num">{escape(str(rapor_gunu['yagis']))}%</span></strong>
                         </div>
                         <div class="ed-report-metric">
                             <span>{escape(dp['kolon_ruzgar'])}</span>
-                            <strong>{escape(str(_ruzgar_birim(rapor_gunu['ruzgar'], birim_sistemi)))} {ruzgar_birim}</strong>
+                            <strong><span class="ed-num">{escape(str(_ruzgar_birim(rapor_gunu['ruzgar'], birim_sistemi)))} {ruzgar_birim}</span></strong>
                         </div>
                     </div>
                     <div class="ed-report-recommendation{advice_class}">
@@ -5123,7 +5201,7 @@ if v:
 
     # --- SAATLİK ŞERİT ---
     saat_kartlari = "".join([
-        f'<div class="ed-hr"><div class="h">{s["saat"]}</div>{_tema_ikon_svg(s["tema"], 26)}<div class="t">{_sicaklik_birim(s["sicaklik"], birim_sistemi)}{sicaklik_birim}</div></div>'
+        f'<div class="ed-hr"><div class="h"><span class="ed-num">{s["saat"]}</span></div>{_tema_ikon_svg(s["tema"], 26)}<div class="t"><span class="ed-num">{_sicaklik_birim(s["sicaklik"], birim_sistemi)}{sicaklik_birim}</span></div></div>'
         for s in v["saatlik"]
     ])
     st.markdown(_html_temizle(f"""
@@ -5138,12 +5216,12 @@ if v:
     with alt_sol:
         gun_satirlari = "".join([
             f'<div class="ed-d7-row">'
-            f'<div><div class="ed-d7-day">{g["gun"]}</div><div class="ed-d7-date">{g["tarih"]}</div></div>'
+            f'<div><div class="ed-d7-day">{g["gun"]}</div><div class="ed-d7-date"><span class="ed-num">{g["tarih"]}</span></div></div>'
             f'<div class="ed-d7-cond">{_tema_ikon_svg(g["tema"], 20)}<span>{g["durum"]}</span></div>'
-            f'<span class="ed-lo-val">{_sicaklik_birim(g["min"], birim_sistemi)}{sicaklik_birim}</span>'
-            f'<span class="ed-hi-val">{_sicaklik_birim(g["max"], birim_sistemi)}{sicaklik_birim}</span>'
-            f'<span>%{g["yagis"]}</span>'
-            f'<span>{_ruzgar_birim(g["ruzgar"], birim_sistemi)} {ruzgar_birim}</span>'
+            f'<span class="ed-lo-val"><span class="ed-num">{_sicaklik_birim(g["min"], birim_sistemi)}{sicaklik_birim}</span></span>'
+            f'<span class="ed-hi-val"><span class="ed-num">{_sicaklik_birim(g["max"], birim_sistemi)}{sicaklik_birim}</span></span>'
+            f'<span><span class="ed-num">{g["yagis"]}%</span></span>'
+            f'<span><span class="ed-num">{_ruzgar_birim(g["ruzgar"], birim_sistemi)} {ruzgar_birim}</span></span>'
             f'</div>'
             for g in v["gunluk"]
         ])
@@ -5153,10 +5231,10 @@ if v:
             <div class="ed-d7-header">
                 <span>{dp["kolon_gun"]}</span>
                 <span>{dp["kolon_durum"]}</span>
-                <span>{dp["kolon_min"]} {sicaklik_birim}</span>
-                <span>{dp["kolon_maks"]} {sicaklik_birim}</span>
+                <span>{dp["kolon_min"]} <span class="ed-num">{sicaklik_birim}</span></span>
+                <span>{dp["kolon_maks"]} <span class="ed-num">{sicaklik_birim}</span></span>
                 <span>{dp["kolon_yagis"]}</span>
-                <span>{dp["kolon_ruzgar"]} ({ruzgar_birim})</span>
+                <span>{dp["kolon_ruzgar"]} <span class="ed-num">({ruzgar_birim})</span></span>
             </div>
             {gun_satirlari}
         </div>
@@ -5165,12 +5243,12 @@ if v:
     with alt_sag:
         deger_satirlari = "".join([
             f'<div class="ed-val-row">'
-            f'<span>{s["saat"]}</span>'
+            f'<span><span class="ed-num">{s["saat"]}</span></span>'
             f'{_tema_ikon_svg(s["tema"], 20)}'
-            f'<span class="ed-val-bold">{_sicaklik_birim(s["sicaklik"], birim_sistemi)}{sicaklik_birim}</span>'
-            f'<span>{_sicaklik_birim(s["hissedilen"], birim_sistemi)}{sicaklik_birim}</span>'
-            f'<span>%{s["yagis"]}</span>'
-            f'<span>{_ruzgar_birim(s["ruzgar"], birim_sistemi)} {ruzgar_birim}</span>'
+            f'<span class="ed-val-bold"><span class="ed-num">{_sicaklik_birim(s["sicaklik"], birim_sistemi)}{sicaklik_birim}</span></span>'
+            f'<span><span class="ed-num">{_sicaklik_birim(s["hissedilen"], birim_sistemi)}{sicaklik_birim}</span></span>'
+            f'<span><span class="ed-num">{s["yagis"]}%</span></span>'
+            f'<span><span class="ed-num">{_ruzgar_birim(s["ruzgar"], birim_sistemi)} {ruzgar_birim}</span></span>'
             f'</div>'
             for s in v["saatlik"][:9]
         ])
@@ -5180,10 +5258,10 @@ if v:
             <div class="ed-val-header">
                 <span>{dp["kolon_saat"]}</span>
                 <span>{dp["kolon_hava"]}</span>
-                <span>{dp["kolon_sic"]} {sicaklik_birim}</span>
-                <span>{dp["kolon_his"]} {sicaklik_birim}</span>
+                <span>{dp["kolon_sic"]} <span class="ed-num">{sicaklik_birim}</span></span>
+                <span>{dp["kolon_his"]} <span class="ed-num">{sicaklik_birim}</span></span>
                 <span>{dp["kolon_yagis"]}</span>
-                <span>{dp["kolon_ruzgar"]} ({ruzgar_birim})</span>
+                <span>{dp["kolon_ruzgar"]} <span class="ed-num">({ruzgar_birim})</span></span>
             </div>
             {deger_satirlari}
         </div>

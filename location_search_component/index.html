@@ -51,12 +51,16 @@
       background: var(--card); border: 1px solid var(--line); border-radius: 12px;
       box-shadow: 0 10px 24px rgba(0,0,0,.22); padding: 5px;
     }
+    html[dir="rtl"] .dropdown { left: auto; right: 0; }
     .dropdown.open { display: block; }
     .option {
       display: block; width: 100%; min-height: 42px; border: 0; border-radius: 8px;
       padding: 8px 12px; background: transparent; color: var(--ink);
       text-align: left; font-size: 14px; cursor: pointer;
     }
+    html[dir="rtl"] .option,
+    html[dir="rtl"] .geo-error,
+    html[dir="rtl"] .empty { text-align: right; }
     .option:hover, .option:focus { background: var(--hover-bg); outline: none; }
     .empty { padding: 12px; color: var(--muted); font-size: 13px; }
     @media (max-width: 520px) {
@@ -276,6 +280,7 @@
     window.addEventListener("message", event => {
       if (!event.data || event.data.type !== "streamlit:render") return;
       args = event.data.args || {};
+      document.documentElement.dir = args.rtl ? "rtl" : "ltr";
       applyTheme(args.theme);
       input.placeholder = args.placeholder || "Şehir, il veya ülke ara";
       submitButton.textContent = args.button_label || "Ara";
