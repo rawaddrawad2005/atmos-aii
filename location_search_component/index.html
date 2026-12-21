@@ -3,47 +3,88 @@
 <head>
   <meta charset="utf-8">
   <style>
+    :root {
+      --input-bg: #fff;
+      --card: #fff;
+      --ink: #172033;
+      --muted: #697386;
+      --line: #d5d9df;
+      --pri: #111827;
+      --pri-ink: #fff;
+      --hover-bg: #f1f3f4;
+    }
     * { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; font-family: Arial, sans-serif; background: transparent; }
+    html, body { margin: 0; padding: 0; font-family: 'Open Sans', Arial, sans-serif; background: transparent; color: var(--ink); }
     .search { position: relative; width: 100%; }
-    .row { display: flex; gap: 10px; align-items: center; }
+    .row { display: flex; gap: 8px; align-items: center; }
     input {
-      flex: 1; min-width: 0; height: 46px; border: 1px solid #d5d9df;
-      border-radius: 9px; padding: 0 15px; font-size: 15px; outline: none;
-      background: #fff; color: #172033;
+      flex: 1; min-width: 0; height: 46px; border: 1px solid var(--line);
+      border-radius: 14px; padding: 0 15px; font-size: 15px; outline: none;
+      background: var(--input-bg); color: var(--ink);
     }
-    input:focus { border-color: #7c8ba1; box-shadow: 0 0 0 1px #7c8ba1; }
+    input::placeholder { color: var(--muted); }
+    input:focus { border-color: var(--pri); box-shadow: 0 0 0 1px var(--pri); }
+    .geo-btn {
+      height: 46px; width: 46px; min-width: 46px; border: 1px solid var(--line);
+      border-radius: 14px; background: var(--input-bg); color: var(--ink);
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: opacity 0.15s ease, transform 0.12s ease;
+    }
+    .geo-btn:hover { background: var(--hover-bg); }
+    .geo-btn:active { transform: scale(0.96); }
+    .geo-btn.busy { opacity: 0.6; pointer-events: none; }
     .submit {
-      height: 46px; min-width: 105px; padding: 0 20px; border: 0;
-      border-radius: 9px; background: #111827; color: #fff;
-      font-size: 14px; font-weight: 600; cursor: pointer;
+      height: 46px; min-width: 96px; padding: 0 18px; border: 0;
+      border-radius: 14px; background: var(--pri); color: var(--pri-ink);
+      font-size: 14px; font-weight: 700; cursor: pointer;
     }
+    .submit:hover { opacity: 0.92; }
+    .geo-error {
+      display: none; margin-top: 6px; padding: 6px 10px; border-radius: 10px;
+      background: rgba(220, 38, 38, 0.14); color: var(--ink);
+      border: 1px solid rgba(220, 38, 38, 0.35); font-size: 12px; font-weight: 600;
+    }
+    .geo-error.open { display: block; }
     .dropdown {
       display: none; position: absolute; z-index: 9999; top: 50px; left: 0;
-      width: calc(100% - 115px); max-height: 290px; overflow-y: auto;
-      background: #fff; border: 1px solid #e1e4e8; border-radius: 0 0 12px 12px;
-      box-shadow: 0 10px 24px rgba(0,0,0,.18); padding: 5px;
+      width: calc(100% - 158px); max-height: 290px; overflow-y: auto;
+      background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+      box-shadow: 0 10px 24px rgba(0,0,0,.22); padding: 5px;
     }
     .dropdown.open { display: block; }
     .option {
-      display: block; width: 100%; min-height: 42px; border: 0; border-radius: 7px;
-      padding: 8px 12px; background: transparent; color: #202124;
+      display: block; width: 100%; min-height: 42px; border: 0; border-radius: 8px;
+      padding: 8px 12px; background: transparent; color: var(--ink);
       text-align: left; font-size: 14px; cursor: pointer;
     }
-    .option:hover, .option:focus { background: #f1f3f4; outline: none; }
-    .empty { padding: 12px; color: #697386; font-size: 13px; }
+    .option:hover, .option:focus { background: var(--hover-bg); outline: none; }
+    .empty { padding: 12px; color: var(--muted); font-size: 13px; }
+    @media (max-width: 520px) {
+      .submit { min-width: 72px; padding: 0 12px; font-size: 13px; }
+      .dropdown { width: 100%; }
+    }
   </style>
 </head>
 <body>
   <div class="search">
     <div class="row">
-      <input id="query" type="text" autocomplete="off" spellcheck="false">
+      <input id="query" type="text" dir="auto" autocomplete="off" spellcheck="false">
+      <button id="geoBtn" class="geo-btn" type="button" title="Use my location" aria-label="Use my location">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="7"/>
+          <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/>
+          <path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>
+        </svg>
+      </button>
       <button id="submit" class="submit" type="button">Ara</button>
     </div>
+    <div id="geoError" class="geo-error" role="alert"></div>
     <div id="dropdown" class="dropdown" role="listbox"></div>
   </div>
   <script>
     const input = document.getElementById("query");
+    const geoBtn = document.getElementById("geoBtn");
+    const geoError = document.getElementById("geoError");
     const submitButton = document.getElementById("submit");
     const dropdown = document.getElementById("dropdown");
     let args = {};
@@ -68,10 +109,35 @@
       }, "*");
     }
 
+    function applyTheme(theme) {
+      if (!theme || typeof theme !== "object") return;
+      const root = document.documentElement.style;
+      const isDark = Boolean(theme.dark);
+      root.setProperty("--input-bg", theme.input_bg || (isDark ? "rgba(15,23,42,0.92)" : "rgba(255,255,255,0.94)"));
+      root.setProperty("--card", theme.card_strong || (isDark ? "#0f172a" : "#ffffff"));
+      root.setProperty("--ink", theme.ink || (isDark ? "#f1f5f9" : "#172033"));
+      root.setProperty("--muted", theme.muted || (isDark ? "rgba(226,232,240,0.72)" : "#697386"));
+      root.setProperty("--line", theme.line || (isDark ? "rgba(226,232,240,0.22)" : "#d5d9df"));
+      root.setProperty("--pri", theme.pri || (isDark ? "#fbbf24" : "#111827"));
+      root.setProperty("--pri-ink", theme.pri_ink || (isDark ? "#172033" : "#ffffff"));
+      root.setProperty("--hover-bg", isDark ? "rgba(255,255,255,0.10)" : "#f1f3f4");
+    }
+
+    function showGeoError(message) {
+      geoError.textContent = message || args.geo_error || "Could not detect location.";
+      geoError.classList.add("open");
+      setHeight(96);
+    }
+
+    function clearGeoError() {
+      geoError.classList.remove("open");
+      geoError.textContent = "";
+    }
+
     function closeDropdown() {
       dropdown.classList.remove("open");
       dropdown.replaceChildren();
-      setHeight(58);
+      setHeight(geoError.classList.contains("open") ? 96 : 58);
     }
 
     function toLocation(item) {
@@ -94,7 +160,7 @@
       if (!items.length) {
         const empty = document.createElement("div");
         empty.className = "empty";
-        empty.textContent = "Eşleşen konum bulunamadı";
+        empty.textContent = args.empty_label || "Eşleşen konum bulunamadı";
         dropdown.appendChild(empty);
       } else {
         items.forEach((item, index) => {
@@ -174,17 +240,49 @@
       }
     });
     input.addEventListener("focus", () => {
-      if (input.value.trim() && args.suggestion_query === input.value && !dropdownClosed) {
-        showSuggestions(args.suggestions || [], input.value);
+      if (input.value.trim() && args.suggestion_query === input.value.trim() && !dropdownClosed) {
+        showSuggestions(args.suggestions || [], input.value.trim());
       }
     });
+    geoBtn.addEventListener("click", () => {
+      clearGeoError();
+      dropdownClosed = true;
+      closeDropdown();
+      if (!navigator.geolocation) {
+        showGeoError(args.geo_error);
+        return;
+      }
+      geoBtn.classList.add("busy");
+      navigator.geolocation.getCurrentPosition(
+        pos => {
+          geoBtn.classList.remove("busy");
+          sendValue({
+            id: `${Date.now()}-${Math.random()}`,
+            kind: "geolocate",
+            latitude: Number(pos.coords.latitude.toFixed(5)),
+            longitude: Number(pos.coords.longitude.toFixed(5))
+          });
+        },
+        () => {
+          geoBtn.classList.remove("busy");
+          showGeoError(args.geo_error);
+        },
+        { enableHighAccuracy: false, timeout: 9000, maximumAge: 300000 }
+      );
+    });
+
     submitButton.addEventListener("click", submitQuery);
 
     window.addEventListener("message", event => {
       if (!event.data || event.data.type !== "streamlit:render") return;
       args = event.data.args || {};
+      applyTheme(args.theme);
       input.placeholder = args.placeholder || "Şehir, il veya ülke ara";
       submitButton.textContent = args.button_label || "Ara";
+      if (args.geo_label) {
+        geoBtn.title = args.geo_label;
+        geoBtn.setAttribute("aria-label", args.geo_label);
+      }
       if (!initialised) {
         input.value = args.initial_query || "";
         initialised = true;
@@ -192,9 +290,9 @@
       if (
         !dropdownClosed &&
         args.suggestion_query &&
-        args.suggestion_query === input.value
+        args.suggestion_query === input.value.trim()
       ) {
-        showSuggestions(args.suggestions || [], input.value);
+        showSuggestions(args.suggestions || [], input.value.trim());
       }
     });
 

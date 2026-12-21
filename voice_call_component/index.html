@@ -266,6 +266,16 @@
       background: var(--subtle);
       border: 1px solid var(--line);
     }
+    button.lang-switch-btn {
+      cursor: pointer;
+      color: var(--ink);
+      font-family: inherit;
+      transition: background 0.15s ease, transform 0.12s ease;
+    }
+    button.lang-switch-btn:hover {
+      background: var(--subtle-hover);
+      transform: translateY(-1px);
+    }
     .top-close-btn {
       width: 30px;
       height: 30px;
@@ -499,7 +509,7 @@
           <span id="statusText">Dinliyor...</span>
         </div>
         <div class="call-meta-right">
-          <div class="call-timer" id="langBadge">TR</div>
+          <button id="langBadge" class="call-timer lang-switch-btn" type="button" title="Switch speech language" aria-label="Switch speech language">TR</button>
           <div class="call-timer" id="callTimer">00:00</div>
           <button id="topCloseBtn" class="top-close-btn" type="button" aria-label="Close call">×</button>
         </div>
@@ -604,10 +614,12 @@
     let recognition = null;
     let currentUtterance = null;
     let currentAudio = null;
+    let currentBufferSource = null;
     let speechWatchdog = null;
     let ttsWaitTimer = null;
     let pendingServerTtsRequestId = null;
     let retryTimer = null;
+    let networkRetryCount = 0;
     let callStartMs = 0;
     let timerInterval = null;
     let audioCtx = null;
@@ -803,7 +815,9 @@
       const pref = voices.filter(v => (v.lang || "").toLowerCase().startsWith(prefix));
       const pool = exact.length ? exact : (pref.length ? pref : []);
       if (!pool.length) return null;
-      const nice = pool.find(v => /natural|neural|google|microsoft|yelda|cem|seda/i.test(v.name));
+      const nice = pool.find(v =>
+        /online\s*\(natural\)|natural|neural|google|microsoft\s*(emel|ahmet|zariyah|hamed|salma|shakir)|yelda|cem|seda|maged|laila|tarik/i.test(v.name)
+      );
       return nice || pool[0];
     }
 
@@ -812,6 +826,14 @@
       if (speechWatchdog) {
         clearTimeout(speechWatchdog);
         speechWatchdog = null;
+      }
+      if (currentBufferSource) {
+        try {
+          currentBufferSource.onended = null;
+          currentBufferSource.stop();
+          currentBufferSource.disconnect();
+        } catch (e) {}
+        currentBufferSource = null;
       }
       if (currentAudio) {
         try {
@@ -849,6 +871,16 @@
       langBadge.textContent = short;
     }
 
+    function base64ToArrayBuffer(b64) {
+      const bin = atob(b64);
+      const len = bin.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      return bytes.buffer;
+    }
+
     function playAudioBase64(b64, mime, onDone, fallbackText, fallbackLang) {
       if (!b64) {
         speakText(fallbackText, onDone, fallbackLang);
@@ -867,38 +899,60 @@
           speechWatchdog = null;
         }
         currentAudio = null;
+        currentBufferSource = null;
         speaking = false;
-        stopMicMeter();
         if (onDone) onDone();
       };
 
-      try {
-        const audio = new Audio(`data:${mime || "audio/wav"};base64,${b64}`);
-        currentAudio = audio;
-        audio.onended = finish;
-        audio.onerror = () => {
-          currentAudio = null;
-          speaking = false;
-          if (fallbackText) speakText(fallbackText, onDone, fallbackLang);
-          else finish();
-        };
-        speechWatchdog = setTimeout(finish, 48000);
-        const playPromise = audio.play();
-        startMicMeter(interruptForCaller);
-        if (playPromise && playPromise.catch) {
-          playPromise.catch(() => {
+      const fallbackToHtmlAudio = () => {
+        if (finished) return;
+        try {
+          const audio = new Audio(`data:${mime || "audio/wav"};base64,${b64}`);
+          currentAudio = audio;
+          audio.onended = finish;
+          audio.onerror = () => {
             currentAudio = null;
             speaking = false;
             if (fallbackText) speakText(fallbackText, onDone, fallbackLang);
             else finish();
-          });
+          };
+          const playPromise = audio.play();
+          if (playPromise && playPromise.catch) {
+            playPromise.catch(() => {
+              currentAudio = null;
+              speaking = false;
+              if (fallbackText) speakText(fallbackText, onDone, fallbackLang);
+              else finish();
+            });
+          }
+        } catch (e) {
+          currentAudio = null;
+          speaking = false;
+          if (fallbackText) speakText(fallbackText, onDone, fallbackLang);
+          else finish();
         }
-      } catch (e) {
-        currentAudio = null;
-        speaking = false;
-        if (fallbackText) speakText(fallbackText, onDone, fallbackLang);
-        else finish();
-      }
+      };
+
+      speechWatchdog = setTimeout(finish, 50000);
+      try {
+        ensureAudioCtx();
+        if (audioCtx && audioCtx.decodeAudioData) {
+          const ab = base64ToArrayBuffer(b64);
+          audioCtx.decodeAudioData(ab).then(buffer => {
+            if (finished) return;
+            const source = audioCtx.createBufferSource();
+            source.buffer = buffer;
+            source.connect(audioCtx.destination);
+            currentBufferSource = source;
+            source.onended = finish;
+            source.start(0);
+          }).catch(() => {
+            fallbackToHtmlAudio();
+          });
+          return;
+        }
+      } catch (e) {}
+      fallbackToHtmlAudio();
     }
 
     function speakText(text, onDone, overrideLang) {
@@ -913,7 +967,7 @@
 
       const utt = new SpeechSynthesisUtterance(clean);
       utt.lang = langCode;
-      utt.rate = 1.12;
+      utt.rate = 1.0;
       utt.pitch = 1.0;
       const best = pickBestVoice(langCode);
       if (best) utt.voice = best;
@@ -931,7 +985,6 @@
         }
         speaking = false;
         currentUtterance = null;
-        stopMicMeter();
         if (onDone) onDone();
       };
 
@@ -946,7 +999,6 @@
         window.speechSynthesis.speak(utt);
         // Safari/Chrome resume nudge
         if (window.speechSynthesis.paused) window.speechSynthesis.resume();
-        startMicMeter(interruptForCaller);
       } catch (e) {
         finish();
       }
@@ -991,7 +1043,7 @@
           } else if (requestMode !== "call" && listenOnlyPlaying) {
             speakText(clean, onDone, langCode);
           }
-        }, 5500);
+        }, 14000);
         return;
       }
       pendingServerTtsRequestId = null;
@@ -1026,6 +1078,7 @@
 
       recognition.onstart = () => {
         listening = true;
+        networkRetryCount = 0;
         setCallState("listening", args.lbl_listening || "Dinliyor...");
         playListenChime();
       };
@@ -1044,6 +1097,7 @@
         const preview = (finalTranscript + interim).trim();
         if (preview) {
           heardAny = true;
+          networkRetryCount = 0;
           userSaid.textContent = preview;
           syncHeight();
         }
@@ -1051,7 +1105,21 @@
 
       recognition.onerror = event => {
         const err = event.error || "";
-        if (err === "not-allowed" || err === "service-not-allowed" || err === "audio-capture" || err === "network") {
+        if (err === "aborted") {
+          return;
+        }
+        if (err === "network") {
+          if (callActive && !muted && !waitingReply && !speaking && networkRetryCount < 2) {
+            networkRetryCount += 1;
+            retryTimer = setTimeout(() => {
+              if (callActive && !muted && !waitingReply && !speaking) startListening();
+            }, 600);
+            return;
+          }
+          handleUnsupported(err);
+          return;
+        }
+        if (err === "not-allowed" || err === "service-not-allowed" || err === "audio-capture") {
           handleUnsupported(err);
           return;
         }
@@ -1094,7 +1162,7 @@
               waitingReply = false;
               setCallState("paused", args.lbl_tap_speak || "Konuşmak için dokun");
             }
-          }, 15000);
+          }, 30000);
         } else if (heardAny) {
           retryTimer = setTimeout(() => {
             if (callActive && !muted && !waitingReply && !speaking) startListening();
@@ -1144,6 +1212,7 @@
       pendingEndAfterSpeak = false;
       pendingServerTtsRequestId = null;
       silenceCount = 0;
+      networkRetryCount = 0;
       userSaid.textContent = "";
       muteBtn.classList.remove("muted");
       muteLabel.textContent = args.lbl_mute || "Sessiz";
@@ -1222,8 +1291,7 @@
         setCallState("muted", args.lbl_muted || "Mikrofon kapalı");
       } else {
         silenceCount = 0;
-        if (speaking) startMicMeter(interruptForCaller);
-        else if (!waitingReply) startListening();
+        if (!speaking && !waitingReply) startListening();
       }
     }
 
@@ -1337,11 +1405,27 @@
       document.documentElement.dir = args.rtl ? "rtl" : "ltr";
     }
 
+    function cycleSpeechLanguage() {
+      const defaults = [args.speech_lang || "tr-TR", "tr-TR", "ar-SA", "en-US"];
+      const list = [];
+      defaults.forEach(code => {
+        if (code && !list.includes(code)) list.push(code);
+      });
+      const currentIdx = list.indexOf(activeSpeechLang);
+      activeSpeechLang = list[(currentIdx + 1) % list.length];
+      updateLangBadge(activeSpeechLang);
+      if (callActive && !muted && !waitingReply && !speaking) {
+        stopRecognition();
+        startListening();
+      }
+    }
+
     startCallBtn.addEventListener("click", startCall);
     listenBtn.addEventListener("click", toggleListenOnly);
     listenStopBtn.addEventListener("click", stopListenOnly);
     hangupBtn.addEventListener("click", () => endCall(true, true));
     topCloseBtn.addEventListener("click", () => endCall(true, true));
+    langBadge.addEventListener("click", cycleSpeechLanguage);
     document.addEventListener("keydown", event => {
       if (event.key === "Escape" && callActive) endCall(true, true);
     });

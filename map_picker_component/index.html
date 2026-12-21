@@ -15,8 +15,24 @@
   <script>
     let map;
     let marker;
+    let tileLayer;
+    let currentDark = null;
     let args = {};
     let lastCenter = "";
+
+    function applyTileLayer(isDark) {
+      if (!map || !window.L) return;
+      if (currentDark === isDark && tileLayer) return;
+      if (tileLayer) map.removeLayer(tileLayer);
+      const url = isDark
+        ? "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
+        : "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
+      const attribution = isDark
+        ? '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>'
+        : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+      tileLayer = L.tileLayer(url, { maxZoom: 18, attribution }).addTo(map);
+      currentDark = isDark;
+    }
 
     function sendValue(value) {
       window.parent.postMessage({
@@ -47,13 +63,11 @@
       }
       const lat = Number(args.latitude) || 39.9334;
       const lon = Number(args.longitude) || 32.8597;
+      const isDark = Boolean(args.dark);
       const centerKey = `${lat}:${lon}`;
       if (!map) {
         map = L.map("map").setView([lat, lon], 4);
-        L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-          maxZoom: 18,
-          attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-        }).addTo(map);
+        applyTileLayer(isDark);
         map.on("click", event => {
           const chosenLat = Number(event.latlng.lat.toFixed(5));
           const chosenLon = Number(event.latlng.lng.toFixed(5));
@@ -66,10 +80,13 @@
         });
         setMarker(lat, lon);
         lastCenter = centerKey;
-      } else if (centerKey !== lastCenter) {
-        map.setView([lat, lon], 4);
-        setMarker(lat, lon);
-        lastCenter = centerKey;
+      } else {
+        applyTileLayer(isDark);
+        if (centerKey !== lastCenter) {
+          map.setView([lat, lon], 4);
+          setMarker(lat, lon);
+          lastCenter = centerKey;
+        }
       }
       setHeight(360);
       setTimeout(() => map.invalidateSize(), 50);
