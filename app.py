@@ -888,6 +888,10 @@ _ARAPCA_VARYANT_TABLOSU = str.maketrans({
 })
 
 
+def _html_temizle(html: str) -> str:
+    return "\n".join(line.strip() for line in html.splitlines() if line.strip())
+
+
 def _metin_arapca_mi(metin: str) -> bool:
     return bool(_ARAPCA_HARF_RE.search(metin or ""))
 
@@ -4212,6 +4216,42 @@ if "ses_yedek_ac" not in st.session_state:
     st.session_state.ses_yedek_ac = False
 if "son_ses_kayit_hash" not in st.session_state:
     st.session_state.son_ses_kayit_hash = None
+# --- ARAPÇA ARAMADA OTOMATİK DİL GEÇİŞİ ---
+arama_olayi = st.session_state.get("weather_location_search")
+_oto_dil_kaynagi = ""
+if (
+    arama_olayi
+    and arama_olayi.get("id") != st.session_state.son_arama_olayi_id
+    and arama_olayi.get("kind") in {"select", "submit"}
+):
+    _secilen_loc = arama_olayi.get("location") or {}
+    _oto_dil_kaynagi = (
+        _secilen_loc.get("etiket")
+        or _secilen_loc.get("name")
+        or arama_olayi.get("query")
+        or ""
+    )
+elif (
+    st.session_state.son_veri is None
+    and not st.query_params.get("lang")
+    and _metin_arapca_mi(st.session_state.url_city_init)
+):
+    _oto_dil_kaynagi = st.session_state.url_city_init
+
+if _metin_arapca_mi(_oto_dil_kaynagi) and st.session_state.son_dil != "العربية":
+    st.session_state.son_dil = "العربية"
+    st.session_state.dil_secici = "العربية"
+    st.session_state.son_analiz = ""
+    st.session_state.aktif_ses_dili = _ses_dili_kodu("العربية")
+    st.session_state.ses_yanit_lang = _ses_dili_kodu("العربية")
+    st.session_state.ses_yanit_metni = ""
+    st.session_state.ses_yanit_audio_b64 = ""
+    st.session_state.ses_gecmisi = []
+    try:
+        st.query_params["lang"] = "العربية"
+    except Exception:
+        pass
+
 # --- ÜST HEADER, DİL SEÇİCİ & FORM ARAMA ---
 h_col1, h_col2, h_col3 = st.columns([1.4, 3.4, 1.3])
 with h_col1:
@@ -4227,8 +4267,6 @@ with h_col3:
 
 dp = _dil_paketi_getir(secili_dil)
 ui = {**OZELLIK_METINLERI["English"], **OZELLIK_METINLERI.get(secili_dil, {})}
-
-arama_olayi = st.session_state.get("weather_location_search")
 
 with st.expander(ui["personal_settings"], expanded=False):
     st.radio(
@@ -4891,13 +4929,13 @@ if v:
     hero_sol, hero_sag = st.columns([1.05, 1.15])
 
     with hero_sol:
-        st.markdown(f"""
+        st.markdown(_html_temizle(f"""
         <div class="ed-city">{escape(str(v['tam_ad']))}</div>
         <div class="ed-date">{escape(tarih_metni)}</div>
         <div class="ed-temp">{sicaklik_goster}<span class="deg">{sicaklik_birim}</span></div>
         <div class="ed-cond">{_tema_ikon_svg(ikon_temasi, 34)} <span>{escape(durum_etiket)}</span></div>
         <div class="ed-hilo">{escape(hilo_metni + gun_isigi_satir)}</div>
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)
         konum = st.session_state.aktif_konum_bilgi
         konum_anahtari = _konum_anahtari(konum)
         favoride = any(_konum_anahtari(item) == konum_anahtari for item in st.session_state.favori_konumlar)
@@ -5029,7 +5067,7 @@ if v:
 
         with r_col:
             st.markdown(
-                f"""
+                _html_temizle(f"""
                 <div class="ed-tomorrow-report">
                     <div class="ed-report-head">
                         <div>
@@ -5079,7 +5117,7 @@ if v:
                         {escape(ui['report_location_hint'])} {escape(ui['report_delivery_hint'])}
                     </div>
                 </div>
-                """,
+                """),
                 unsafe_allow_html=True
             )
 
@@ -5088,12 +5126,12 @@ if v:
         f'<div class="ed-hr"><div class="h">{s["saat"]}</div>{_tema_ikon_svg(s["tema"], 26)}<div class="t">{_sicaklik_birim(s["sicaklik"], birim_sistemi)}{sicaklik_birim}</div></div>'
         for s in v["saatlik"]
     ])
-    st.markdown(f"""
+    st.markdown(_html_temizle(f"""
     <div class="ed-panel">
         <div class="ed-panel-title">{dp["saatlik_serit_baslik"]}</div>
         <div class="ed-hours">{saat_kartlari}</div>
     </div>
-    """, unsafe_allow_html=True)
+    """), unsafe_allow_html=True)
 
     # --- 7 GÜNLÜK NET TAHMİN TABLOSU & SAATLİK DETAYLI TELEMETRİ ---
     alt_sol, alt_sag = st.columns([1.15, 1])
@@ -5109,7 +5147,7 @@ if v:
             f'</div>'
             for g in v["gunluk"]
         ])
-        st.markdown(f"""
+        st.markdown(_html_temizle(f"""
         <div class="ed-panel">
             <div class="ed-panel-title">{dp["gunluk_tablo_baslik"]}</div>
             <div class="ed-d7-header">
@@ -5122,7 +5160,7 @@ if v:
             </div>
             {gun_satirlari}
         </div>
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)
 
     with alt_sag:
         deger_satirlari = "".join([
@@ -5136,7 +5174,7 @@ if v:
             f'</div>'
             for s in v["saatlik"][:9]
         ])
-        st.markdown(f"""
+        st.markdown(_html_temizle(f"""
         <div class="ed-panel">
             <div class="ed-panel-title">{dp["saatlik_tablo_baslik"]}</div>
             <div class="ed-val-header">
@@ -5149,7 +5187,7 @@ if v:
             </div>
             {deger_satirlari}
         </div>
-        """, unsafe_allow_html=True)
+        """), unsafe_allow_html=True)
 
     # --- GEMINI AI SİNOPTİK BRİFİNGİ & UYDU HARİTASI ---
     ai_col, map_col = st.columns([1.6, 1])
@@ -5329,11 +5367,11 @@ if v:
             st.dataframe(karsilastirma_df, hide_index=True, use_container_width=True)
 
     st.markdown(
-        f"""
+        _html_temizle(f"""
         <div class="ed-footer">
             <div>{escape(ui['footer_disclaimer'])}</div>
             <div style="margin-top:4px;">{escape(ui['pm25_explanation'])} {escape(ui['uv_explanation'])}</div>
         </div>
-        """,
+        """),
         unsafe_allow_html=True,
     )
